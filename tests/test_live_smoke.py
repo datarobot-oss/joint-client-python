@@ -70,6 +70,7 @@ def test_live_datarobot_health_smoke() -> None:
 
     health = client.health()
 
+    assert client.settings is not None
     assert health.schema_version == client.settings.schema_version
     if client.settings.model_version is not None:
         assert health.model_version == client.settings.model_version
