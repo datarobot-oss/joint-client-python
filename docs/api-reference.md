@@ -226,7 +226,7 @@ A table request carries `schema_version`, `model_version`, `query_mode` (`"forec
 | `time_value_use_local_normalized_time` | Time-value columns | Whether local normalized time features are used. |
 | `time_value_calendar_id` | Time-value columns | Calendar identifier, defaulting to `pandas-default`. |
 | `time_value_timezone` | Time-value columns | Time zone for absolute time-valued columns. |
-| `traits` | Expert hints | Optional `{trait_name: value}` mapping of metadata traits the caller asserts about the column, such as `{"jump_process": "present"}`. The deployment owns the vocabulary and refuses unknown names, invalid values, and traits that do not apply to the column's modality; omitted traits stay `unknown`. A hint is sent only to a deployment whose `supported_metadata_traits` lists it. |
+| `traits` | Expert hints | Optional `{trait_name: value}` mapping of metadata traits the caller asserts about the column, such as `{"seasonal": "present"}`. The deployment owns the vocabulary and refuses unknown names, invalid values, and traits that do not apply to the column's modality; omitted traits stay `unknown`. A hint is sent only to a deployment whose `supported_metadata_traits` lists it. |
 
 ### Forecast Response
 
