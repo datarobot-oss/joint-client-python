@@ -27,6 +27,7 @@ from jointfm_client.exceptions import (
     UnsupportedSchemaVersionError,
 )
 from jointfm_client.contract.frames import (
+    _label_column,
     _require_pandas_module,
     _tidy_frame,
     _wide_frame,
@@ -37,6 +38,12 @@ from jointfm_client.contract.outputs import (
     ForecastOutputs,
     LogProbScores,
     QuantileForecast,
+)
+from jointfm_client.contract.probabilities import (
+    ClassProbabilities,
+    _check_class_cells,
+    _class_tidy_columns,
+    _ClassColumns,
 )
 from jointfm_client.contract.request import (
     _require_quantiles,
@@ -56,6 +63,7 @@ from jointfm_client.contract.values import (
     _require_string,
 )
 from jointfm_client.contract.vocabulary import (
+    CLASS_PROBABILITIES_RETURN_MODE,
     QueryMode,
     ReturnMode,
     SCHEMA_VERSION,
@@ -185,6 +193,7 @@ class ForecastResponse:
             expected_sample_count=expectations.n_samples,
             expected_quantiles=expectations.quantiles,
             nullable_columns=expectations.nullable_columns,
+            class_mappings=expectations.class_mappings,
         )
         diagnostics = ForecastDiagnostics.from_payload(
             _require_mapping(payload.get("diagnostics"), field="diagnostics")
@@ -210,6 +219,19 @@ class ForecastResponse:
                 "forecast response requested_columns mismatch: "
                 f"expected {list(expectations.requested_columns)!r}, "
                 f"got {list(outputs.requested_columns)!r}"
+            )
+        if outputs.probabilities is not None and request_payload is not None:
+            class_columns = _ClassColumns.from_request(
+                request_payload, outputs.requested_columns
+            )
+            _check_class_cells(
+                outputs.probabilities,
+                field="outputs.probabilities",
+                expected=np.broadcast_to(
+                    np.asarray(class_columns.listed, dtype=bool),
+                    outputs.probabilities.listed_cells.shape,
+                ),
+                binary=class_columns.binary,
             )
         if return_mode == "samples" and outputs.samples is not None:
             _validate_sample_bounds(
@@ -253,6 +275,11 @@ class ForecastResponse:
         if return_mode == "quantiles":
             assert outputs.quantiles is not None
             return QuantileForecastResult(quantiles=outputs.quantiles, **shared_fields)
+        if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            assert outputs.probabilities is not None
+            return ClassProbabilityForecastResult(
+                probabilities=outputs.probabilities, **shared_fields
+            )
         assert outputs.log_prob is not None
         return LogProbResult(log_prob=outputs.log_prob, **shared_fields)
 
@@ -444,6 +471,68 @@ class LogProbResult(ForecastResponse):
         )
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class ClassProbabilityForecastResult(ForecastResponse):
+    """Parsed class probabilities of the requested columns at each query time.
+
+    ``probabilities.values`` is a read-only float64 array with axis order
+    ``(horizon, column, class)``; a requested column that is not ``binary``,
+    ``categorical``, or ``ordinal`` lists no classes and holds NaN. See
+    :class:`ClassProbabilities` for the class axis and the missing state.
+    """
+
+    probabilities: ClassProbabilities
+
+    @property
+    def class_labels(self) -> Mapping[str, tuple[Any, ...]]:
+        """Return, per column that lists classes, one label per entry of its list."""
+        return self.probabilities.class_labels
+
+    @property
+    def outputs(self) -> ForecastOutputs:
+        """Return the legacy nested outputs view for class probabilities."""
+        return ForecastOutputs(
+            query_times=self.query_times,
+            requested_columns=self.requested_columns,
+            probabilities=self.probabilities,
+        )
+
+    def to_numpy(self) -> np.ndarray:
+        """Return the read-only values with axis order ``(horizon, column, class)``."""
+        return self.probabilities.values
+
+    def to_pandas_tidy(self) -> Any:
+        """Return one row per listed probability.
+
+        The columns are ``query_time``, ``requested_column``, ``class`` (the
+        position in the cell's list), ``missing_state`` (true where that entry
+        is the column's missing state instead of a code), and ``value``.
+        """
+        pandas_module = _require_pandas_module()
+        row_positions, columns = _class_tidy_columns(
+            pandas_module, self.probabilities, self.requested_columns
+        )
+        return pandas_module.DataFrame(
+            {
+                "query_time": _label_column(
+                    pandas_module, self.query_times, row_positions
+                ),
+                **columns,
+            }
+        )
+
+    def to_pandas_wide(self) -> Any:
+        """Return one row per class and query time, led by ``class``, NaN where a column lists no such class."""
+        values = self.probabilities.values.transpose(2, 0, 1)
+        return _wide_frame(
+            values,
+            query_times=self.query_times,
+            requested_columns=self.requested_columns,
+            leading_name="class",
+            leading_labels=range(values.shape[0]),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _ForecastResponseExpectations:
     schema_version: str | None = None
@@ -457,6 +546,7 @@ class _ForecastResponseExpectations:
     n_samples: int | None = None
     quantiles: tuple[float, ...] | None = None
     nullable_columns: frozenset[str] = frozenset()
+    class_mappings: Mapping[str, Mapping[Any, int]] | None = None
 
 
 def _forecast_response_expectations(
@@ -525,7 +615,28 @@ def _forecast_response_expectations(
         if quantiles_value is None
         else tuple(_require_quantiles(quantiles_value)),
         nullable_columns=_nullable_column_names(request_payload),
+        class_mappings=_class_mappings(request_payload),
     )
+
+
+def _class_mappings(
+    request_payload: Mapping[str, Any],
+) -> dict[str, Mapping[Any, int]]:
+    """Return the label-to-code mapping of each request column that declares one."""
+    columns_value = request_payload.get("columns")
+    if columns_value is None:
+        return {}
+    mappings: dict[str, Mapping[Any, int]] = {}
+    for index, column in enumerate(
+        _require_sequence(columns_value, field="request_payload.columns")
+    ):
+        field = f"request_payload.columns[{index}]"
+        mapping = _require_mapping(column, field=field)
+        if mapping.get("mapping") is not None:
+            mappings[_require_string(mapping.get("name"), field=f"{field}.name")] = (
+                _require_mapping(mapping["mapping"], field=f"{field}.mapping")
+            )
+    return mappings
 
 
 def _nullable_column_names(request_payload: Mapping[str, Any]) -> frozenset[str]:

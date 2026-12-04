@@ -1,0 +1,87 @@
+{
+  "schema_version": "v6",
+  "model_version": "jointfm-serving:0.2.0+ckpt.classes-1",
+  "query_mode": "forecast",
+  "return_mode": "probabilities",
+  "time_index_mode": "unordered",
+  "columns": [
+    {
+      "name": "size",
+      "modality": "numeric"
+    },
+    {
+      "name": "garden",
+      "modality": "binary"
+    },
+    {
+      "name": "district",
+      "modality": "categorical",
+      "role": "target",
+      "vocabulary_size": 3,
+      "mapping": {
+        "north": 0,
+        "south": 1,
+        "east": 2
+      }
+    }
+  ],
+  "history_rows": [
+    {
+      "size": 50.0,
+      "garden": 0.0,
+      "district": 0.0
+    },
+    {
+      "size": 72.0,
+      "garden": 1.0,
+      "district": null
+    },
+    {
+      "size": 95.0,
+      "garden": 1.0,
+      "district": 1.0
+    },
+    {
+      "size": 61.0,
+      "garden": 0.0,
+      "district": 0.0
+    },
+    {
+      "size": 120.0,
+      "garden": 1.0,
+      "district": 2.0
+    }
+  ],
+  "query_rows": [
+    {
+      "size": 80.0,
+      "garden": 1.0,
+      "district": null
+    },
+    {
+      "size": null,
+      "garden": null,
+      "district": null
+    }
+  ],
+  "requested_cells": {
+    "history_rows": {
+      "district": [
+        1
+      ]
+    },
+    "query_rows": {
+      "size": [
+        1
+      ],
+      "garden": [
+        1
+      ],
+      "district": [
+        0,
+        1
+      ]
+    }
+  },
+  "seed": 3
+}

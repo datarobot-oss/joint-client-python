@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from jointfm_client import (
+    CLASS_PROBABILITIES_RETURN_MODE,
     ForecastResponse,
     HealthMetadata,
     SCHEMA_VERSION,
@@ -51,8 +52,11 @@ def test_health_fixture_matches_current_service_contract(
 
     assert metadata.schema_version == SCHEMA_VERSION
     assert metadata.decoding_strategy == "parallel_dense"
-    # The service lists its modes in an order of its own.
-    assert set(metadata.supported_return_modes) == set(SUPPORTED_RETURN_MODES)
+    # The service lists its modes in an order of its own, and the runner
+    # answers every mode but the class probabilities.
+    assert set(metadata.supported_return_modes) == set(SUPPORTED_RETURN_MODES) - {
+        CLASS_PROBABILITIES_RETURN_MODE
+    }
 
 
 @pytest.mark.parametrize(

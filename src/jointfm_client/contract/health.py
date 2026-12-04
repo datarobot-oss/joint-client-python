@@ -39,7 +39,10 @@ from jointfm_client.contract.values import (
     _require_string,
     _string_tuple,
 )
-from jointfm_client.contract.vocabulary import SCHEMA_VERSION
+from jointfm_client.contract.vocabulary import (
+    CLASS_PROBABILITIES_RETURN_MODE,
+    SCHEMA_VERSION,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +317,22 @@ def require_condition_support(
             f"The mounted {metadata.head!r} deployment does not serve condition "
             f"kinds {missing}; it advertises "
             f"{list(metadata.supported_condition_kinds)}"
+        )
+
+
+def require_class_probability_support(metadata: HealthMetadata) -> None:
+    """Refuse a ``probabilities`` request the mounted deployment has not advertised.
+
+    Raises:
+        UnsupportedServiceContractError: when ``supported_return_modes`` lacks
+            ``CLASS_PROBABILITIES_RETURN_MODE``, as on every JointFM 1
+            deployment and on one whose head decodes no column with classes.
+    """
+    if CLASS_PROBABILITIES_RETURN_MODE not in metadata.supported_return_modes:
+        raise UnsupportedServiceContractError(
+            f"The mounted {metadata.head!r} deployment does not answer class "
+            f"probabilities (return_mode {CLASS_PROBABILITIES_RETURN_MODE!r}); it "
+            f"advertises return modes {list(metadata.supported_return_modes)}"
         )
 
 

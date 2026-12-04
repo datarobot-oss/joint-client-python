@@ -31,8 +31,11 @@ from jointfm_client.contract.values import (
     _require_sequence,
     _string_tuple,
 )
+from jointfm_client.contract.probabilities import ClassProbabilities
 from jointfm_client.contract.vocabulary import (
+    CLASS_PROBABILITIES_RETURN_MODE,
     DERIVED_SCORE_TOLERANCE,
+    SUPPORTED_RETURN_MODES,
     ReturnMode,
 )
 
@@ -277,6 +280,7 @@ class ForecastOutputs:
     samples: np.ndarray | None = None
     quantiles: tuple[QuantileForecast, ...] | None = None
     log_prob: LogProbScores | None = None
+    probabilities: ClassProbabilities | None = None
 
     @classmethod
     def from_payload(
@@ -289,12 +293,19 @@ class ForecastOutputs:
         expected_sample_count: int | None = None,
         expected_quantiles: Sequence[float] | None = None,
         nullable_columns: frozenset[str] = frozenset(),
+        class_mappings: Mapping[str, Mapping[Any, int]] | None = None,
     ) -> Self:
         """Parse and validate the `outputs` block from one forecast response.
 
+        ``class_mappings`` holds, per column name, the request's mapping from
+        label to code, which names the classes of a ``probabilities`` answer.
+
         ``nullable_columns`` names the columns the request declared nullable:
         in those columns a ``null`` value is the observed missing state and
-        parses to NaN; everywhere else ``null`` is refused. ``outputs.rows``
+        parses to NaN; everywhere else ``null`` is refused, except in a
+        ``probabilities`` answer, whose cells without classes are ``null``
+        and whose lists end with the missing state in those columns.
+        ``outputs.rows``
         names the rows of a table answer, so a forecast's is ``null`` or, from
         a service that answers no tables, absent.
         """
@@ -324,6 +335,7 @@ class ForecastOutputs:
         samples: np.ndarray | None = None
         quantiles: tuple[QuantileForecast, ...] | None = None
         log_prob: LogProbScores | None = None
+        probabilities: ClassProbabilities | None = None
 
         if return_mode == "mean":
             mean = _require_float_array(
@@ -332,9 +344,6 @@ class ForecastOutputs:
                 expected_shape=(horizon_count, column_count),
                 missing_allowed=missing_allowed,
             )
-            _require_none(payload.get("samples"), field="outputs.samples")
-            _require_none(payload.get("quantiles"), field="outputs.quantiles")
-            _require_none(payload.get("log_prob"), field="outputs.log_prob")
         elif return_mode == "samples":
             samples = _require_float_array(
                 payload.get("samples"),
@@ -342,9 +351,6 @@ class ForecastOutputs:
                 expected_shape=(expected_sample_count, horizon_count, column_count),
                 missing_allowed=missing_allowed,
             )
-            _require_none(payload.get("mean"), field="outputs.mean")
-            _require_none(payload.get("quantiles"), field="outputs.quantiles")
-            _require_none(payload.get("log_prob"), field="outputs.log_prob")
         elif return_mode == "quantiles":
             quantiles = _require_quantile_forecasts(
                 payload.get("quantiles"),
@@ -354,23 +360,30 @@ class ForecastOutputs:
                 expected_column_count=column_count,
                 missing_allowed=missing_allowed,
             )
-            _require_none(payload.get("mean"), field="outputs.mean")
-            _require_none(payload.get("samples"), field="outputs.samples")
-            _require_none(payload.get("log_prob"), field="outputs.log_prob")
         elif return_mode == "log_prob":
             log_prob = LogProbScores.from_payload(
                 _require_mapping(payload.get("log_prob"), field="outputs.log_prob"),
                 expected_horizon_count=horizon_count,
             )
-            _require_none(payload.get("mean"), field="outputs.mean")
-            _require_none(payload.get("samples"), field="outputs.samples")
-            _require_none(payload.get("quantiles"), field="outputs.quantiles")
+        elif return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            probabilities = ClassProbabilities.from_payload(
+                payload.get("probabilities"),
+                columns=requested_columns,
+                expected_row_count=horizon_count,
+                nullable=missing_allowed,
+                mappings=class_mappings,
+            )
         else:
             # A mode nobody parses must fail here rather than fall through to
             # another mode's branch and be read as that mode's shape.
             raise ValueError(
                 f"outputs cannot be parsed for return_mode {return_mode!r}"
             )
+
+        # A deployment that does not serve a mode may leave its key out.
+        for other_mode in SUPPORTED_RETURN_MODES:
+            if other_mode != return_mode:
+                _require_none(payload.get(other_mode), field=f"outputs.{other_mode}")
 
         return cls(
             query_times=query_times,
@@ -379,6 +392,7 @@ class ForecastOutputs:
             samples=samples,
             quantiles=quantiles,
             log_prob=log_prob,
+            probabilities=probabilities,
         )
 
 

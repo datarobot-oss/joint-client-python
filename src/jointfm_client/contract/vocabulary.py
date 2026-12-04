@@ -74,7 +74,9 @@ QueryMode: TypeAlias = Literal["forecast", "condition"]
 ConditionKind: TypeAlias = Literal["equality", "interval"]
 
 
-ReturnMode: TypeAlias = Literal["mean", "samples", "quantiles", "log_prob"]
+ReturnMode: TypeAlias = Literal[
+    "mean", "samples", "quantiles", "log_prob", "probabilities"
+]
 
 
 TimeIndexMode: TypeAlias = Literal[
@@ -142,11 +144,25 @@ KNOWN_QUERY_MODES: Final[tuple[str, ...]] = (
 SUPPORTED_CONDITION_KINDS: Final[tuple[ConditionKind, ...]] = ("equality", "interval")
 
 
+# The return mode that answers the probability of each class of a binary,
+# categorical, or ordinal cell; only a deployment that advertises it in
+# ``supported_return_modes`` answers it, which no JointFM 1 deployment does.
+CLASS_PROBABILITIES_RETURN_MODE: Final = "probabilities"
+
+
 SUPPORTED_RETURN_MODES: Final[tuple[ReturnMode, ...]] = (
     "mean",
     "samples",
     "quantiles",
     "log_prob",
+    CLASS_PROBABILITIES_RETURN_MODE,
+)
+
+
+# The column modalities whose cells list classes in a ``probabilities``
+# answer; a cell of any other modality is answered ``null`` there.
+CLASS_COLUMN_MODALITIES: Final[frozenset[str]] = frozenset(
+    {"binary", "categorical", "ordinal"}
 )
 
 

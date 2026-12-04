@@ -1,0 +1,46 @@
+{
+  "checkpoint_path": "/models/jointfm.pt",
+  "checkpoint_version": "classes-1",
+  "data_generation": {
+    "max_series": 3,
+    "min_series": 1,
+    "n_input": 20,
+    "n_output": 2,
+    "t_input": 2.0,
+    "t_output": 1.0
+  },
+  "decoding_strategy": "parallel_dense",
+  "device": "cpu",
+  "generation": "jointfm-2",
+  "head": "mixed",
+  "image_version": "0.2.0",
+  "max_concurrent_requests": 1,
+  "max_request_bytes": 93440,
+  "max_sample_count": 8,
+  "model_version": "jointfm-serving:0.2.0+ckpt.classes-1",
+  "precision": "bf16",
+  "sample_row_draws": 131072,
+  "schema_version": "v6",
+  "status": "ok",
+  "supported_condition_kinds": [],
+  "supported_metadata_traits": [],
+  "supported_query_modes": [
+    "forecast",
+    "complete"
+  ],
+  "supported_return_modes": [
+    "log_prob",
+    "mean",
+    "probabilities",
+    "quantiles",
+    "samples"
+  ],
+  "supported_time_index_modes": [
+    "absolute_datetime",
+    "continuous_float",
+    "ordinal",
+    "unordered"
+  ],
+  "tail_map": "none",
+  "time_index_encoding": "continuous_time"
+}

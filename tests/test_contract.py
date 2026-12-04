@@ -136,7 +136,13 @@ def test_mode_and_error_contract() -> None:
     """Mode and error contract."""
     assert SUPPORTED_QUERY_MODES == ("forecast", "condition")
     assert SUPPORTED_CONDITION_KINDS == ("equality", "interval")
-    assert SUPPORTED_RETURN_MODES == ("mean", "samples", "quantiles", "log_prob")
+    assert SUPPORTED_RETURN_MODES == (
+        "mean",
+        "samples",
+        "quantiles",
+        "log_prob",
+        "probabilities",
+    )
     assert SUPPORTED_TIME_INDEX_MODES == (
         "ordinal",
         "continuous_float",

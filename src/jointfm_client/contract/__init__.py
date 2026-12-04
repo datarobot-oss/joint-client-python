@@ -25,6 +25,8 @@ from jointfm_client.contract.vocabulary import (
     ConditionKind,
     DATAROBOT_UNSTRUCTURED_PREDICTION_ROUTE_TEMPLATE,
     DEFAULT_CALENDAR_ID,
+    CLASS_COLUMN_MODALITIES,
+    CLASS_PROBABILITIES_RETURN_MODE,
     DERIVED_SCORE_TOLERANCE,
     DISTRIBUTION_NAME,
     DecodingStrategy,
@@ -72,6 +74,7 @@ from jointfm_client.contract.request import (
 from jointfm_client.contract.health import (
     DataGenerationCapabilities,
     HealthMetadata,
+    require_class_probability_support,
     require_condition_support,
     require_metadata_trait_support,
     validate_service_metadata,
@@ -87,7 +90,11 @@ from jointfm_client.contract.outputs import (
     LogProbScores,
     QuantileForecast,
 )
+from jointfm_client.contract.probabilities import (
+    ClassProbabilities,
+)
 from jointfm_client.contract.response import (
+    ClassProbabilityForecastResult,
     ForecastResponse,
     LogProbResult,
     MeanForecastResult,
@@ -96,7 +103,11 @@ from jointfm_client.contract.response import (
 )
 
 __all__ = [
+    "CLASS_COLUMN_MODALITIES",
+    "CLASS_PROBABILITIES_RETURN_MODE",
     "COMPLETE_QUERY_MODE",
+    "ClassProbabilities",
+    "ClassProbabilityForecastResult",
     "ColumnModality",
     "ColumnRole",
     "ColumnSpec",
@@ -154,6 +165,7 @@ __all__ = [
     "TimeValueKind",
     "build_forecast_payload",
     "condition_kinds",
+    "require_class_probability_support",
     "require_condition_support",
     "require_metadata_trait_support",
     "resolve_conditions",

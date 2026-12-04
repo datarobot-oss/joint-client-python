@@ -51,6 +51,7 @@ from jointfm_client.contract import (
     TimeIndexMode,
     TimeValueKind,
     build_forecast_payload,
+    require_class_probability_support,
     require_condition_support,
     require_metadata_trait_support,
     validate_service_metadata,
@@ -70,6 +71,8 @@ from jointfm_client.feature_importance import (
     permute_history_column,
 )
 from jointfm_client.contract import (
+    CLASS_PROBABILITIES_RETURN_MODE,
+    ClassProbabilityForecastResult,
     ForecastDiagnostics,
     ForecastResponse,
     LogProbResult,
@@ -413,10 +416,16 @@ class JointFMClient:
         ``n_samples`` sets the size of ``samples`` and the draws behind
         interval-conditioned answers. A deployment whose head estimates means
         or quantiles by sampling reads it for those too.
+
+        ``return_mode='probabilities'`` answers the probability of each class
+        of the requested ``binary``, ``categorical``, and ``ordinal`` columns;
+        see :meth:`forecast_probabilities`.
         """
         self._require_predict_url("forecast")
         if condition is not None:
             require_condition_support(self.health(cache=True), condition)
+        if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            require_class_probability_support(self.health(cache=True))
         resolved_model_version = self._resolve_model_version(
             model_version=model_version,
         )
@@ -662,6 +671,50 @@ class JointFMClient:
             ),
         )
 
+    def forecast_probabilities(
+        self,
+        history: Any,
+        *,
+        query_times: Sequence[Any],
+        schema: DataFrameSchema | None = None,
+        time_index_mode: TimeIndexMode = "ordinal",
+        columns: Sequence[ColumnSpec] | None = None,
+        time_column: str | None = None,
+        requested_columns: Sequence[str | int] | None = None,
+        model_version: str | None = None,
+        n_samples: int | None = None,
+        seed: int | None = None,
+    ) -> ClassProbabilityForecastResult:
+        """Forecast class probabilities through the shared forecast validation path.
+
+        Each requested ``binary``, ``categorical``, or ``ordinal`` column is
+        answered, per query time, with one probability per code in ascending
+        order and then one for its missing state when the column is nullable,
+        summing to one; any other requested column lists no classes. A request
+        that asks for no column with classes is refused, and so is a
+        deployment that does not advertise the mode, such as every JointFM 1
+        deployment, both before a round trip.
+
+        ``n_samples`` and ``seed`` matter only where the deployment estimates
+        a probability from draws instead of computing it.
+        """
+        return cast(
+            ClassProbabilityForecastResult,
+            self.forecast(
+                history,
+                query_times=query_times,
+                schema=schema,
+                time_index_mode=time_index_mode,
+                columns=columns,
+                time_column=time_column,
+                requested_columns=requested_columns,
+                return_mode="probabilities",
+                model_version=model_version,
+                n_samples=n_samples,
+                seed=seed,
+            ),
+        )
+
     def predict_table(
         self,
         history: Any,
@@ -699,6 +752,9 @@ class JointFMClient:
         row, whatever its column's role, and every query row requests at least
         one. A requested cell is left missing, except under
         ``return_mode="log_prob"``, which scores the values it holds.
+        ``return_mode="probabilities"`` answers the class probabilities of
+        each requested cell of a ``binary``, ``categorical``, or ``ordinal``
+        column, from a deployment that advertises the mode.
 
         The deployment reads each query row against the context rows and its
         own cells alone, so its answer does not depend on which other query
@@ -712,6 +768,8 @@ class JointFMClient:
         """
         self._require_predict_url("predict_table")
         require_table_support(self.health(cache=True))
+        if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            require_class_probability_support(self.health(cache=True))
         resolved_model_version = self._resolve_model_version(
             model_version=model_version,
         )

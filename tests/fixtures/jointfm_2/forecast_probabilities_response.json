@@ -1,0 +1,62 @@
+{
+  "checkpoint_version": "classes-1",
+  "diagnostics": {
+    "history_rows": 6,
+    "horizon_count": 2,
+    "seed": 3
+  },
+  "errors": [],
+  "head": "mixed",
+  "image_version": "0.2.0",
+  "model_version": "jointfm-serving:0.2.0+ckpt.classes-1",
+  "outputs": {
+    "log_prob": null,
+    "mean": null,
+    "probabilities": [
+      [
+        null,
+        [
+          0.36195029011862956,
+          0.6380497098813704,
+          0.0
+        ],
+        [
+          0.29953939359762743,
+          0.2017974909972699,
+          0.375065446087955,
+          0.12359766931714758
+        ]
+      ],
+      [
+        null,
+        [
+          0.3253022878791161,
+          0.6746977121208839,
+          0.0
+        ],
+        [
+          0.31716227157280746,
+          0.3361154030290508,
+          0.23326834619694017,
+          0.11345397920120162
+        ]
+      ]
+    ],
+    "quantiles": null,
+    "query_times": [
+      6.0,
+      7.0
+    ],
+    "requested_columns": [
+      "temperature",
+      "alarm",
+      "state"
+    ],
+    "rows": null,
+    "samples": null
+  },
+  "plausibility": null,
+  "query_mode": "forecast",
+  "return_mode": "probabilities",
+  "schema_version": "v6"
+}

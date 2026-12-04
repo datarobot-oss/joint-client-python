@@ -43,6 +43,8 @@ from jointfm_client.contract.values import (
     _require_string,
 )
 from jointfm_client.contract.vocabulary import (
+    CLASS_COLUMN_MODALITIES,
+    CLASS_PROBABILITIES_RETURN_MODE,
     ColumnModality,
     ColumnRole,
     DEFAULT_CALENDAR_ID,
@@ -244,6 +246,26 @@ class DataFrameSchema:
         return payload
 
 
+def _require_class_column(
+    columns: Sequence[ColumnSpec], requested: Sequence[str] | None
+) -> None:
+    """Refuse a ``probabilities`` request that asks for no column with classes.
+
+    ``requested`` names the columns the request asks for, every declared
+    column when ``None``. The deployment refuses such a request too; a caller
+    learns it here without a round trip.
+    """
+    asked = [
+        column for column in columns if requested is None or column.name in requested
+    ]
+    if not any(column.modality in CLASS_COLUMN_MODALITIES for column in asked):
+        raise ValueError(
+            f"return_mode={CLASS_PROBABILITIES_RETURN_MODE!r} answers the classes "
+            f"of {sorted(CLASS_COLUMN_MODALITIES)} columns, and the request asks "
+            f"for none: {[column.name for column in asked]}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ForecastRequestMetadata:
     """Version and mode metadata for one forecast request."""
@@ -330,6 +352,12 @@ class ForecastRequest:
         elif self.quantiles is not None:
             raise ValueError(
                 "quantiles may be provided only when return_mode='quantiles'"
+            )
+
+        if self.metadata.return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            _require_class_column(
+                self.schema.columns,
+                _resolve_requested_columns(self.schema.columns, self.requested_columns),
             )
 
         if (self.metadata.return_mode == "log_prob") != (self.query_rows is not None):

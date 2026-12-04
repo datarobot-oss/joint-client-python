@@ -1,0 +1,74 @@
+{
+  "schema_version": "v6",
+  "model_version": "jointfm-serving:0.2.0+ckpt.classes-1",
+  "query_mode": "forecast",
+  "return_mode": "probabilities",
+  "time_index_mode": "continuous_float",
+  "columns": [
+    {
+      "name": "temperature",
+      "modality": "numeric"
+    },
+    {
+      "name": "alarm",
+      "modality": "binary",
+      "role": "target",
+      "nullable": true
+    },
+    {
+      "name": "state",
+      "modality": "categorical",
+      "role": "target",
+      "vocabulary_size": 3
+    }
+  ],
+  "time_column": "t",
+  "history_rows": [
+    {
+      "t": 0.0,
+      "temperature": 11.5,
+      "alarm": 0.0,
+      "state": 0.0
+    },
+    {
+      "t": 1.0,
+      "temperature": 12.1,
+      "alarm": 0.0,
+      "state": 1.0
+    },
+    {
+      "t": 2.0,
+      "temperature": 13.4,
+      "alarm": null,
+      "state": 1.0
+    },
+    {
+      "t": 3.5,
+      "temperature": 12.8,
+      "alarm": 1.0,
+      "state": 2.0
+    },
+    {
+      "t": 4.0,
+      "temperature": 14.2,
+      "alarm": 1.0,
+      "state": 2.0
+    },
+    {
+      "t": 5.0,
+      "temperature": 13.9,
+      "alarm": 0.0,
+      "state": 0.0
+    }
+  ],
+  "query_times": [
+    6.0,
+    7.0
+  ],
+  "requested_columns": [
+    "temperature",
+    "alarm",
+    "state"
+  ],
+  "seed": 3
+}

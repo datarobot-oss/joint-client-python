@@ -1,0 +1,72 @@
+{
+  "checkpoint_version": "classes-1",
+  "diagnostics": {
+    "history_rows": 5,
+    "horizon_count": 3,
+    "seed": 3
+  },
+  "errors": [],
+  "head": "mixed",
+  "image_version": "0.2.0",
+  "model_version": "jointfm-serving:0.2.0+ckpt.classes-1",
+  "outputs": {
+    "log_prob": null,
+    "mean": null,
+    "probabilities": [
+      [
+        null,
+        null,
+        [
+          0.1514193283410677,
+          0.06328307047961561,
+          0.3507532593465693,
+          0.4345443418327474
+        ]
+      ],
+      [
+        null,
+        null,
+        [
+          0.14208044960366628,
+          0.06402365769680864,
+          0.33488152550941613,
+          0.4590143671901091
+        ]
+      ],
+      [
+        null,
+        [
+          0.4068020531326981,
+          0.5931979468673019
+        ],
+        [
+          0.22306861330069727,
+          0.18250364189480994,
+          0.3608487215115248,
+          0.23357902329296823
+        ]
+      ]
+    ],
+    "quantiles": null,
+    "query_times": null,
+    "requested_columns": [
+      "size",
+      "garden",
+      "district"
+    ],
+    "rows": {
+      "history_rows": [
+        1
+      ],
+      "query_rows": [
+        0,
+        1
+      ]
+    },
+    "samples": null
+  },
+  "plausibility": null,
+  "query_mode": "forecast",
+  "return_mode": "probabilities",
+  "schema_version": "v6"
+}

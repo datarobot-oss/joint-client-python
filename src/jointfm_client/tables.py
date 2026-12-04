@@ -24,6 +24,9 @@ cell can be requested, whatever its column's ``role``: a gap in a context row,
 and any cells of a query row, a feature column's included. Every query row
 requests at least one cell. A requested cell holds ``None``, except under
 ``return_mode="log_prob"``, which scores the value it holds.
+``return_mode="probabilities"`` answers a list of class probabilities in each
+requested cell of a ``binary``, ``categorical``, or ``ordinal`` column and
+``null`` in every other requested cell.
 
 The deployment reads each query row against the context rows and its own
 cells alone, so a query row's answer does not depend on which other query
@@ -56,6 +59,7 @@ from jointfm_client.adapters import (
 )
 from jointfm_client.configuration import DEFAULT_FORECAST_SCHEMA_VERSION
 from jointfm_client.contract import (
+    CLASS_PROBABILITIES_RETURN_MODE,
     SCHEMA_VERSION,
     SUPPORTED_RETURN_MODES,
     TABLE_TIME_INDEX_MODE,
@@ -78,7 +82,14 @@ from jointfm_client.contract.outputs import (
     _require_none,
     _require_quantile_forecasts,
 )
+from jointfm_client.contract.probabilities import (
+    ClassProbabilities,
+    _check_class_cells,
+    _class_tidy_columns,
+    _ClassColumns,
+)
 from jointfm_client.contract.request import (
+    _require_class_column,
     _require_quantiles,
     _require_scored_value,
     _serialize_rows,
@@ -270,6 +281,11 @@ class TableRequest:
         elif self.quantiles is not None:
             raise ValueError(
                 "quantiles may be provided only when return_mode='quantiles'"
+            )
+        if self.metadata.return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            requested = np.concatenate(list(masks.values())).any(axis=0)
+            _require_class_column(
+                self.columns, [names[index] for index in np.flatnonzero(requested)]
             )
 
     def to_payload(self) -> dict[str, Any]:
@@ -552,6 +568,7 @@ class _TableExpectations:
     requested_columns: tuple[str, ...]
     requested_cells: np.ndarray
     nullable: tuple[bool, ...]
+    class_columns: _ClassColumns
     history_row_count: int
     n_samples: int | None
     quantiles: tuple[float, ...] | None
@@ -611,6 +628,9 @@ def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectation
         requested_cells=cells,
         nullable=tuple(
             columns[index].get("nullable") is True for index in answer_columns
+        ),
+        class_columns=_ClassColumns.from_request(
+            request_payload, [names[index] for index in answer_columns]
         ),
         history_row_count=row_counts["history_rows"],
         n_samples=_optional_positive_int(
@@ -846,6 +866,24 @@ class TableResponse:
                     nullable=expect.nullable,
                 )
             return TableQuantileResult(quantiles=quantiles, **shared_fields)
+        if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            probabilities = ClassProbabilities.from_payload(
+                outputs.get("probabilities"),
+                columns=expect.requested_columns,
+                expected_row_count=expect.requested_cells.shape[0],
+                nullable=expect.nullable,
+                mappings=expect.class_columns.mappings,
+            )
+            _check_class_cells(
+                probabilities,
+                field="outputs.probabilities",
+                expected=expect.requested_cells
+                & np.asarray(expect.class_columns.listed, dtype=bool),
+                binary=expect.class_columns.binary,
+            )
+            return TableClassProbabilityResult(
+                probabilities=probabilities, **shared_fields
+            )
         return TableLogProbResult(
             log_prob=LogProbScores.from_payload(
                 _require_mapping(outputs.get("log_prob"), field="outputs.log_prob"),
@@ -986,6 +1024,57 @@ class TableLogProbResult(TableResponse):
                     "nll_mean": self.log_prob.nll_mean,
                 }
             ]
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class TableClassProbabilityResult(TableResponse):
+    """Parsed class probabilities of the requested cells.
+
+    ``probabilities.values`` is a read-only float64 array with axis order
+    ``(row, column, class)``. A requested cell of a ``binary``,
+    ``categorical``, or ``ordinal`` column lists its classes; every other
+    cell, requested or not, holds NaN. See :class:`ClassProbabilities` for the
+    class axis and the missing state.
+    """
+
+    probabilities: ClassProbabilities
+
+    @property
+    def class_labels(self) -> Mapping[str, tuple[Any, ...]]:
+        """Return, per column that lists classes, one label per entry of its list."""
+        return self.probabilities.class_labels
+
+    def to_numpy(self) -> np.ndarray:
+        """Return the read-only values with axis order ``(row, column, class)``."""
+        return self.probabilities.values
+
+    def to_pandas_tidy(self) -> Any:
+        """Return one row per listed probability.
+
+        The columns are ``row_list``, ``row``, ``requested_column``, ``class``
+        (the position in the cell's list), ``missing_state`` (true where that
+        entry is the column's missing state instead of a code), and ``value``.
+        """
+        pandas_module = _require_pandas_module()
+        row_positions, columns = _class_tidy_columns(
+            pandas_module, self.probabilities, self.requested_columns
+        )
+        return pandas_module.DataFrame(
+            {
+                **_row_label_columns(pandas_module, self.rows, row_positions),
+                **columns,
+            }
+        )
+
+    def to_pandas_wide(self) -> Any:
+        """Return one row per class and answer row, led by ``class``, NaN where a cell lists no such class."""
+        values = self.probabilities.values.transpose(2, 0, 1)
+        return _table_wide_frame(
+            values,
+            self,
+            leading_name="class",
+            leading_labels=range(values.shape[0]),
         )
 
 
