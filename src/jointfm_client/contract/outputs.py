@@ -294,8 +294,14 @@ class ForecastOutputs:
         expected_quantiles: Sequence[float] | None = None,
         nullable_columns: frozenset[str] = frozenset(),
         class_mappings: Mapping[str, Mapping[Any, int]] | None = None,
+        known_cells: np.ndarray | None = None,
     ) -> Self:
         """Parse and validate the `outputs` block from one forecast response.
+
+        ``known_cells`` is a boolean ``(query time, requested column)`` array,
+        true at each cell whose known future value the request supplied in
+        ``query_rows``: the deployment observed it and answers ``null`` there,
+        which parses to NaN.
 
         ``class_mappings`` holds, per column name, the request's mapping from
         label to code, which names the classes of a ``probabilities`` answer.
@@ -330,7 +336,12 @@ class ForecastOutputs:
 
         horizon_count = len(query_times)
         column_count = len(requested_columns)
-        missing_allowed = tuple(name in nullable_columns for name in requested_columns)
+        nullable = tuple(name in nullable_columns for name in requested_columns)
+        missing_allowed = np.broadcast_to(
+            np.asarray(nullable, dtype=bool), (horizon_count, column_count)
+        )
+        if known_cells is not None:
+            missing_allowed = missing_allowed | known_cells
         mean: np.ndarray | None = None
         samples: np.ndarray | None = None
         quantiles: tuple[QuantileForecast, ...] | None = None
@@ -370,7 +381,7 @@ class ForecastOutputs:
                 payload.get("probabilities"),
                 columns=requested_columns,
                 expected_row_count=horizon_count,
-                nullable=missing_allowed,
+                nullable=nullable,
                 mappings=class_mappings,
             )
         else:
@@ -448,7 +459,7 @@ def _require_float_array(
     *,
     field: str,
     expected_shape: tuple[int | None, ...],
-    missing_allowed: tuple[bool, ...] = (),
+    missing_allowed: np.ndarray | Sequence[bool] | None = None,
 ) -> np.ndarray:
     """Parse one nested JSON array of finite numbers into a read-only float64 array.
 
@@ -459,9 +470,10 @@ def _require_float_array(
     from ``0`` or ``1`` at that point and is read as one. Every value must be
     finite.
 
-    ``missing_allowed`` holds one flag per entry of the last axis (the
-    requested columns). Where it is true, ``null`` is the observed missing
-    state of a nullable column and becomes NaN. An array holding a ``null`` is
+    ``missing_allowed`` is a boolean array that broadcasts against the last
+    axes, ``(query time, requested column)``. Where it is true, ``null``
+    becomes NaN: the observed missing state of a nullable column, or a cell
+    whose known future value the request supplied. An array holding a ``null`` is
     converted element by element, so in that case a numeric string would be
     read as its number; the server never sends one. Raises ``ValueError``
     naming ``field`` and, for a bad value, its index.
@@ -472,7 +484,12 @@ def _require_float_array(
         raise ValueError(
             f"{field} must be a rectangular array of numbers: {error}"
         ) from error
-    if raw.dtype.kind == "O" and any(missing_allowed):
+    allowed = (
+        np.zeros((), dtype=bool)
+        if missing_allowed is None
+        else np.asarray(missing_allowed, dtype=bool)
+    )
+    if raw.dtype.kind == "O" and allowed.any():
         raw = _nulls_as_nan(raw, field=field)
     if raw.dtype.kind not in _NUMERIC_ARRAY_KINDS:
         raise ValueError(f"{field} must contain only numbers; got {raw.dtype} values")
@@ -493,13 +510,13 @@ def _require_float_array(
     # read-only never freezes the caller's buffer.
     array = raw.astype(np.float64, copy=raw is value)
     refused = ~np.isfinite(array)
-    if any(missing_allowed):
-        refused &= ~(np.isnan(array) & np.asarray(missing_allowed, dtype=bool))
+    if allowed.any():
+        refused &= ~(np.isnan(array) & allowed)
     if refused.any():
         index = "".join(f"[{int(i)}]" for i in np.argwhere(refused)[0])
         raise ValueError(
             f"{field}{index} must be finite; null is allowed only in columns the "
-            "request declares nullable"
+            "request declares nullable and at known future values"
         )
     array.flags.writeable = False
     return array
@@ -522,7 +539,7 @@ def _require_quantile_forecasts(
     expected_quantiles: Sequence[float] | None = None,
     expected_horizon_count: int | None = None,
     expected_column_count: int | None = None,
-    missing_allowed: tuple[bool, ...] = (),
+    missing_allowed: np.ndarray | Sequence[bool] | None = None,
 ) -> tuple[QuantileForecast, ...]:
     quantile_entries = _require_sequence(value, field=field)
     _validate_length(

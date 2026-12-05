@@ -41,6 +41,7 @@ from jointfm_client.contract.values import (
 )
 from jointfm_client.contract.vocabulary import (
     CLASS_PROBABILITIES_RETURN_MODE,
+    KNOWN_FUTURE_VALUE_GENERATION,
     SCHEMA_VERSION,
 )
 
@@ -333,6 +334,28 @@ def require_class_probability_support(metadata: HealthMetadata) -> None:
             f"The mounted {metadata.head!r} deployment does not answer class "
             f"probabilities (return_mode {CLASS_PROBABILITIES_RETURN_MODE!r}); it "
             f"advertises return modes {list(metadata.supported_return_modes)}"
+        )
+
+
+def require_known_future_value_support(metadata: HealthMetadata) -> None:
+    """Refuse known future values for a deployment that does not read them.
+
+    Outside ``return_mode='log_prob'``, a forecast's ``query_rows`` carry the
+    values known at its query times, which a JointFM 2 deployment observes
+    before it forecasts. A JointFM 1 deployment reads no known future: a
+    current one refuses the request, and an older one would answer it as if
+    the values were unknown, so the SDK refuses it before the round trip.
+
+    Raises:
+        UnsupportedServiceContractError: when ``generation`` is not
+            ``KNOWN_FUTURE_VALUE_GENERATION``.
+    """
+    if metadata.generation != KNOWN_FUTURE_VALUE_GENERATION:
+        raise UnsupportedServiceContractError(
+            f"The mounted {metadata.generation!r} deployment reads no known "
+            "future values in query_rows; only a "
+            f"{KNOWN_FUTURE_VALUE_GENERATION!r} deployment does, so send "
+            "query_rows only with return_mode='log_prob'"
         )
 
 

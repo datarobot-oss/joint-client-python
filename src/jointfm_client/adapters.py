@@ -173,12 +173,16 @@ def dataframe_to_history_rows(
     schema: DataFrameSchema,
     *,
     field: str = "history_rows",
+    unknown_allowed: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert a pandas ``DataFrame`` into ordered JointFM row payloads.
 
     ``field`` names the payload array being built, so a bad value in the
     observed rows of a scored request reports ``query_rows[...]`` rather than
-    pointing the caller at their history.
+    pointing the caller at their history. A missing value becomes ``null``
+    in a nullable column and, when ``unknown_allowed`` (the query rows of a
+    forecast with known future values), in any column, where it marks a cell
+    to forecast; elsewhere it is refused.
     """
     pandas_module = _require_pandas()
     numpy_module = _require_numpy()
@@ -217,6 +221,7 @@ def dataframe_to_history_rows(
                 field=f"{field}[{row_index}].{column_name}",
                 pandas_module=pandas_module,
                 numpy_module=numpy_module,
+                missing_allowed=unknown_allowed,
             )
         rows.append(row_payload)
     return rows
@@ -352,7 +357,11 @@ def build_forecast_payload_from_dataframe(
     )
     history_rows = dataframe_to_history_rows(frame, schema)
     query_row_payloads = (
-        None if query_rows is None else _query_rows_payload(query_rows, schema)
+        None
+        if query_rows is None
+        else _query_rows_payload(
+            query_rows, schema, unknown_allowed=return_mode != "log_prob"
+        )
     )
     normalized_query_times = validate_forecast_horizon(
         _history_times_from_dataframe(frame, schema),
@@ -379,17 +388,22 @@ def build_forecast_payload_from_dataframe(
 def _query_rows_payload(
     query_rows: Any,
     schema: DataFrameSchema,
+    *,
+    unknown_allowed: bool,
 ) -> list[dict[str, Any]]:
-    """Normalize observed scoring rows into row payloads.
+    """Normalize query rows, scored or holding known future values, into row payloads.
 
     A ``DataFrame`` goes through the same column encoding as the history, so a
-    categorical label or a timestamp is spelled identically in both arrays;
-    anything else is already a sequence of row mappings and is passed through
-    for ``ForecastRequest`` to validate.
+    categorical label or a timestamp is spelled identically in both arrays,
+    and with ``unknown_allowed`` a missing value becomes ``null``, a cell to
+    forecast; anything else is already a sequence of row mappings and is
+    passed through for ``ForecastRequest`` to validate.
     """
     pandas_module = _require_pandas()
     if isinstance(query_rows, pandas_module.DataFrame):
-        return dataframe_to_history_rows(query_rows, schema, field="query_rows")
+        return dataframe_to_history_rows(
+            query_rows, schema, field="query_rows", unknown_allowed=unknown_allowed
+        )
     return [dict(row) for row in query_rows]
 
 
@@ -672,10 +686,15 @@ def _column_value_to_json(
     field: str,
     pandas_module: Any,
     numpy_module: Any,
+    missing_allowed: bool = False,
 ) -> Any:
-    """Serialize one modeled DataFrame or array cell into request JSON."""
+    """Serialize one modeled DataFrame or array cell into request JSON.
+
+    A missing value becomes ``null`` in a nullable column, or in any column
+    when ``missing_allowed``; elsewhere it is refused.
+    """
     if _is_missing(value, pandas_module=pandas_module):
-        if not column_spec.nullable:
+        if not (column_spec.nullable or missing_allowed):
             raise ValueError(f"{field} is null but column is not nullable")
         return None
     scalar_value = _to_builtin_scalar(value, numpy_module=numpy_module)

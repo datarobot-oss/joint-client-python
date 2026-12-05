@@ -52,6 +52,7 @@ from jointfm_client.contract import (
     TimeValueKind,
     build_forecast_payload,
     require_class_probability_support,
+    require_known_future_value_support,
     require_condition_support,
     require_metadata_trait_support,
     validate_service_metadata,
@@ -405,8 +406,17 @@ class JointFMClient:
         advertised capability is checked first, so a deployment that cannot
         condition is refused here rather than after a round trip.
 
-        ``query_rows`` carries the observed values at ``query_times`` that
-        ``return_mode='log_prob'`` scores, in the same shape as ``history``.
+        ``query_rows`` holds one row per entry of ``query_times``, in the same
+        shape as ``history``. Under ``return_mode='log_prob'`` it carries the
+        observed values the request scores. Under any other return mode it
+        carries the values already known at those times, such as a planned
+        price, and ``None`` (or NaN in a ``DataFrame``) in every cell to
+        forecast: a JointFM 2 deployment observes each known value before it
+        forecasts the other cells, and the answer holds NaN where a value was
+        known. A ``target`` or ``past_dynamic`` column holds no known value,
+        and each row leaves at least one cell to forecast. Only a JointFM 2
+        deployment reads known future values, so the SDK refuses them for any
+        other before sending the request.
 
         ``n_samples`` is the number of draws behind an answer that samples;
         omitted, the deployment uses its advertised ``max_sample_count``. A
@@ -426,6 +436,8 @@ class JointFMClient:
             require_condition_support(self.health(cache=True), condition)
         if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
             require_class_probability_support(self.health(cache=True))
+        if query_rows is not None and return_mode != "log_prob":
+            require_known_future_value_support(self.health(cache=True))
         resolved_model_version = self._resolve_model_version(
             model_version=model_version,
         )
@@ -521,6 +533,7 @@ class JointFMClient:
         model_version: str | None = None,
         seed: int | None = None,
         condition: Condition | Sequence[Condition] | None = None,
+        query_rows: Any | None = None,
     ) -> MeanForecastResult:
         """Forecast mean values through the shared forecast validation path.
 
@@ -541,6 +554,7 @@ class JointFMClient:
                 model_version=model_version,
                 seed=seed,
                 condition=condition,
+                query_rows=query_rows,
             ),
         )
 
@@ -558,6 +572,7 @@ class JointFMClient:
         n_samples: int | None = None,
         seed: int | None = None,
         condition: Condition | Sequence[Condition] | None = None,
+        query_rows: Any | None = None,
     ) -> SampleForecastResult:
         """Forecast sample paths through the shared forecast validation path.
 
@@ -579,6 +594,7 @@ class JointFMClient:
                 n_samples=n_samples,
                 seed=seed,
                 condition=condition,
+                query_rows=query_rows,
             ),
         )
 
@@ -597,6 +613,7 @@ class JointFMClient:
         quantiles: Sequence[float | int] | None = None,
         seed: int | None = None,
         condition: Condition | Sequence[Condition] | None = None,
+        query_rows: Any | None = None,
     ) -> QuantileForecastResult:
         """Forecast quantiles through the shared forecast validation path.
 
@@ -621,6 +638,7 @@ class JointFMClient:
                 quantiles=quantiles,
                 seed=seed,
                 condition=condition,
+                query_rows=query_rows,
             ),
         )
 
@@ -684,6 +702,7 @@ class JointFMClient:
         model_version: str | None = None,
         n_samples: int | None = None,
         seed: int | None = None,
+        query_rows: Any | None = None,
     ) -> ClassProbabilityForecastResult:
         """Forecast class probabilities through the shared forecast validation path.
 
@@ -712,6 +731,7 @@ class JointFMClient:
                 model_version=model_version,
                 n_samples=n_samples,
                 seed=seed,
+                query_rows=query_rows,
             ),
         )
 

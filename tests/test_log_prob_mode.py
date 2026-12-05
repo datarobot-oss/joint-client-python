@@ -137,10 +137,10 @@ def _client(transport: _ScoringTransport) -> JointFMClient:
 
 def test_scoring_needs_the_values_it_scores() -> None:
     """The mode and the observed rows are one request, not two independent options."""
-    with pytest.raises(ValueError, match="go together"):
+    with pytest.raises(ValueError, match="needs query_rows"):
         _request(query_rows=None)
 
-    with pytest.raises(ValueError, match="go together"):
+    with pytest.raises(ValueError, match="target column"):
         _request(return_mode="mean", requested_columns=("target",))
 
 

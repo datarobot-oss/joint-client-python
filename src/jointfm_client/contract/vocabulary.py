@@ -210,6 +210,17 @@ SUPPORTED_COLUMN_ROLES: Final[tuple[ColumnRole, ...]] = (
 )
 
 
+# The generation whose deployments read known future values in query_rows.
+KNOWN_FUTURE_VALUE_GENERATION: Final = "jointfm-2"
+
+# The roles of columns whose future no request knows: what a forecast
+# predicts, and a covariate known only up to the present. A forecast's
+# query_rows hold no known future value in such a column.
+ROLES_WITHOUT_KNOWN_FUTURE: Final[frozenset[ColumnRole]] = frozenset(
+    {"target", "past_dynamic"}
+)
+
+
 SUPPORTED_TIME_VALUE_KINDS: Final[tuple[TimeValueKind, ...]] = (
     "continuous_float",
     "absolute_datetime",
