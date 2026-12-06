@@ -194,6 +194,7 @@ class ForecastResponse:
             expected_quantiles=expectations.quantiles,
             nullable_columns=expectations.nullable_columns,
             class_mappings=expectations.class_mappings,
+            known_cells=expectations.known_cells,
         )
         diagnostics = ForecastDiagnostics.from_payload(
             _require_mapping(payload.get("diagnostics"), field="diagnostics")
@@ -224,13 +225,16 @@ class ForecastResponse:
             class_columns = _ClassColumns.from_request(
                 request_payload, outputs.requested_columns
             )
+            expected = np.broadcast_to(
+                np.asarray(class_columns.listed, dtype=bool),
+                outputs.probabilities.listed_cells.shape,
+            )
+            if expectations.known_cells is not None:
+                expected = expected & ~expectations.known_cells
             _check_class_cells(
                 outputs.probabilities,
                 field="outputs.probabilities",
-                expected=np.broadcast_to(
-                    np.asarray(class_columns.listed, dtype=bool),
-                    outputs.probabilities.listed_cells.shape,
-                ),
+                expected=expected,
                 binary=class_columns.binary,
             )
         if return_mode == "samples" and outputs.samples is not None:
@@ -547,6 +551,7 @@ class _ForecastResponseExpectations:
     quantiles: tuple[float, ...] | None = None
     nullable_columns: frozenset[str] = frozenset()
     class_mappings: Mapping[str, Mapping[Any, int]] | None = None
+    known_cells: np.ndarray | None = None
 
 
 def _forecast_response_expectations(
@@ -616,7 +621,61 @@ def _forecast_response_expectations(
         else tuple(_require_quantiles(quantiles_value)),
         nullable_columns=_nullable_column_names(request_payload),
         class_mappings=_class_mappings(request_payload),
+        known_cells=_known_future_cells(request_payload),
     )
+
+
+def _known_future_cells(request_payload: Mapping[str, Any]) -> np.ndarray | None:
+    """Return where a forecast's ``query_rows`` supply known future values.
+
+    Outside ``return_mode='log_prob'``, each non-null cell of ``query_rows``
+    is a known future value the deployment observes and answers ``null``.
+
+    Returns:
+        ``None`` for a request without such values, else a boolean ``(query
+        time, requested column)`` array in the answer's column order.
+    """
+    query_rows = request_payload.get("query_rows")
+    if query_rows is None or request_payload.get("return_mode") == "log_prob":
+        return None
+    declared = [
+        _require_string(
+            _require_mapping(column, field=f"request_payload.columns[{index}]").get(
+                "name"
+            ),
+            field=f"request_payload.columns[{index}].name",
+        )
+        for index, column in enumerate(
+            _require_sequence(
+                request_payload.get("columns"), field="request_payload.columns"
+            )
+        )
+    ]
+    requested_value = request_payload.get("requested_columns")
+    requested = (
+        declared
+        if requested_value is None
+        else [
+            declared[entry] if isinstance(entry, int) else entry
+            for entry in _require_sequence(
+                requested_value, field="request_payload.requested_columns"
+            )
+        ]
+    )
+    rows = _require_sequence(query_rows, field="request_payload.query_rows")
+    return np.array(
+        [
+            [
+                _require_mapping(row, field=f"request_payload.query_rows[{index}]").get(
+                    name
+                )
+                is not None
+                for name in requested
+            ]
+            for index, row in enumerate(rows)
+        ],
+        dtype=bool,
+    ).reshape(len(rows), len(requested))
 
 
 def _class_mappings(

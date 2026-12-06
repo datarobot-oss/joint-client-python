@@ -49,6 +49,7 @@ from jointfm_client.contract.vocabulary import (
     ColumnRole,
     DEFAULT_CALENDAR_ID,
     QueryMode,
+    ROLES_WITHOUT_KNOWN_FUTURE,
     ReturnMode,
     SCHEMA_VERSION,
     SUPPORTED_COLUMN_MODALITIES,
@@ -360,13 +361,18 @@ class ForecastRequest:
                 _resolve_requested_columns(self.schema.columns, self.requested_columns),
             )
 
-        if (self.metadata.return_mode == "log_prob") != (self.query_rows is not None):
+        scoring = self.metadata.return_mode == "log_prob"
+        if scoring and self.query_rows is None:
             raise ValueError(
-                "return_mode='log_prob' and query_rows go together: scoring needs "
-                "the observed values, and no other return mode reads them"
+                "return_mode='log_prob' needs query_rows: scoring needs the "
+                "observed values"
             )
         if self.query_rows is not None:
-            self._validate_query_rows()
+            self._validate_query_row_shape()
+            if scoring:
+                self._validate_query_rows()
+            else:
+                self._validate_known_future_values()
 
     def _validate_condition(self) -> None:
         """Check the conditions against this request's schema and positions.
@@ -415,6 +421,66 @@ class ForecastRequest:
                 "the conditional distribution of the columns it does not condition"
             )
 
+    def _validate_query_row_shape(self) -> None:
+        """Require one query row per query time, each with every declared column.
+
+        A row also carries the time column when the schema names one.
+        """
+        rows = _require_sequence(self.query_rows, field="query_rows")
+        query_times = _require_sequence(self.query_times, field="query_times")
+        if len(rows) != len(query_times):
+            raise ValueError(
+                f"query_rows must carry one row per query time: got {len(rows)} "
+                f"rows for {len(query_times)} query_times"
+            )
+        declared = [column.name for column in self.schema.columns]
+        required = (
+            declared
+            if self.schema.time_column is None
+            else [*declared, self.schema.time_column]
+        )
+        for index, row in enumerate(rows):
+            row_mapping = _require_mapping(row, field=f"query_rows[{index}]")
+            missing = [name for name in required if name not in row_mapping]
+            if missing:
+                raise ValueError(
+                    f"query_rows[{index}] is missing declared columns: {missing}"
+                )
+
+    def _validate_known_future_values(self) -> None:
+        """Check the known future values a forecast outside ``log_prob`` sends.
+
+        Each value in ``query_rows`` is a known future value, which a JointFM 2
+        deployment observes before it forecasts the other cells, and ``null``
+        leaves a cell to the forecast. No caller knows the future of a
+        ``target`` or ``past_dynamic`` column, a row must leave a cell to
+        forecast, and a known value must be finite.
+        """
+        rows = _require_sequence(self.query_rows, field="query_rows")
+        for index, row in enumerate(rows):
+            row_mapping = _require_mapping(row, field=f"query_rows[{index}]")
+            known = [
+                column
+                for column in self.schema.columns
+                if row_mapping[column.name] is not None
+            ]
+            for column in known:
+                if column.role in ROLES_WITHOUT_KNOWN_FUTURE:
+                    raise ValueError(
+                        f"query_rows[{index}].{column.name} holds a value of a "
+                        f"{column.role} column, whose future no request knows; "
+                        "leave it null for the forecast to draw it"
+                    )
+                _require_scored_value(
+                    row_mapping[column.name],
+                    field=f"query_rows[{index}].{column.name}",
+                )
+            if len(known) == len(self.schema.columns):
+                raise ValueError(
+                    f"query_rows[{index}] holds a value in every declared column, "
+                    "which leaves nothing to forecast; leave at least one null"
+                )
+
     def _validate_query_rows(self) -> None:
         """Check the observed rows a log-density request scores.
 
@@ -432,28 +498,9 @@ class ForecastRequest:
         column's declared mapping before scoring it.
         """
         rows = _require_sequence(self.query_rows, field="query_rows")
-        query_times = _require_sequence(self.query_times, field="query_times")
-        if len(rows) != len(query_times):
-            raise ValueError(
-                f"query_rows must carry one row per query time: got {len(rows)} "
-                f"rows for {len(query_times)} query_times"
-            )
         declared = [column.name for column in self.schema.columns]
-        required = (
-            declared
-            if self.schema.time_column is None
-            else [
-                *declared,
-                self.schema.time_column,
-            ]
-        )
         for index, row in enumerate(rows):
             row_mapping = _require_mapping(row, field=f"query_rows[{index}]")
-            missing = [name for name in required if name not in row_mapping]
-            if missing:
-                raise ValueError(
-                    f"query_rows[{index}] is missing declared columns: {missing}"
-                )
             for name in declared:
                 _require_scored_value(
                     row_mapping[name], field=f"query_rows[{index}].{name}"
