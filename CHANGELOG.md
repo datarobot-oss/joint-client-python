@@ -10,6 +10,20 @@ Releases are cut with `task release`, which uses Commitizen to read
 release tag, infer the next SemVer bump, prepend the new section here,
 commit the bump, and create an annotated tag.
 
+## v0.19.0 (2026-12-21)
+
+### Feat
+
+- **client**: Condition table requests and pin discrete, datetime, and nullable columns on JointFM 2 deployments: predict_table, forecast_probabilities, build_table_payload, and build_table_payload_from_dataframe take a condition whose indices count query rows, sent with query_mode condition and refused unless it names requested query cells and leaves one requested cell free per row, and a table answer now carries query_mode and plausibility; an equality condition accepts a boolean, a mapped label, or a timestamp and an interval condition ISO 8601 or datetime bounds of matching timezone awareness, each checked against the declared column before any round trip; responses parse missing_probabilities, present_mean, present_quantiles, and the importance_estimator diagnostic, and return datetime value columns as Python datetimes in object arrays; openapi_document reads another service's document from a path, and the wire contract tests check each service's fixtures against its own document through the new --service-contract option and validate every documented example request; the JointFM 2 fixtures are captured again, the JointFM 2 notebooks name the python3 kernel, and the README, API reference, and CONTRIBUTING describe the changes
+- **client**: Add historical completion, missing history cells, and column representations for JointFM 2 deployments, with one notebook per JointFM 2 capability
+- Enhance support for known future values in forecast requests
+- Request and read class probabilities through the new probabilities return mode, which a JointFM 2 deployment answers with the probability of each class of a binary, categorical, or ordinal cell, so a classification forecast or table gets its answer from one call: forecast_probabilities and forecast or predict_table with return_mode probabilities send the mode only once require_class_probability_support finds it among the advertised supported_return_modes and the request asks for at least one column with classes, so a JointFM 1 deployment and a request of numeric columns alone are refused before any round trip, the new ClassProbabilities parses outputs.probabilities into one read-only (row, column, class) array padded with NaN, with per column the number of listed classes, whether the last is the missing state of a nullable column, and class_labels taken from the request's mapping, and refuses a probability outside 0 to 1, a list that does not sum to one, and lists of different lengths in one column, ClassProbabilityForecastResult and TableClassProbabilityResult carry it with tidy and wide pandas frames and refuse a list in a cell without classes, null in a requested class cell, and a binary column with other than two codes, every other mode's parser keeps refusing a probabilities block, tests parse a health payload, a table answer with a numeric, a binary, and a categorical column, and a forecast answer with a nullable binary column, all captured from a JointFM 2 deployment for requests the client built, and still accept the JointFM 1 health payload, and the README and API reference describe the mode
+- Never publish artifacts
+
+### Fix
+
+- **client**: preserve known future values in forecast outputs
+
 ## v0.18.0 (2026-11-26)
 
 ## v0.17.1 (2026-11-26)
