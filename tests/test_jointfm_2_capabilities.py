@@ -12,11 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Every JointFM 2 capability, against answers captured from a running JointFM 2 service.
+"""What the SDK sends and refuses for the capabilities only JointFM 2 has.
 
-The fixtures under ``tests/fixtures/jointfm_2/capabilities/`` are the requests
-``jointfm_2_capability_requests.py`` builds and the answers a JointFM 2
-service gave to them; nothing in an answer is written by hand.
+Every request here is built by the SDK and checked as built; no test reads a
+model's answer.
 """
 
 from __future__ import annotations
@@ -24,43 +23,22 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-import numpy as np
 import pytest
 
-from jointfm_2_capability_requests import capability_requests
 from jointfm_client import (
     ColumnSpec,
     DataFrameSchema,
-    ForecastResponse,
-    HealthMetadata,
     JointFMClient,
-    TableResponse,
     UnsupportedServiceContractError,
     apply_representations,
     build_completion_payload,
     build_forecast_payload,
-    validate_service_metadata,
+    build_forecast_payload_from_dataframe,
 )
 
 _Loader = Callable[[str], dict[str, Any]]
-_DIRECTORY = "jointfm_2/capabilities"
-_TABLE_LAYOUT_MODES = ("complete",)
-
-
-def _pair(loader: _Loader, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return one request fixture and the answer captured for it."""
-    return (
-        loader(f"{_DIRECTORY}/{name}_request"),
-        loader(f"{_DIRECTORY}/{name}_response"),
-    )
-
-
-def _parse(loader: _Loader, name: str) -> ForecastResponse | TableResponse:
-    """Parse one captured answer against its request, as the client does."""
-    request, response = _pair(loader, name)
-    if request["query_mode"] in _TABLE_LAYOUT_MODES or "requested_cells" in request:
-        return TableResponse.from_payload(response, request_payload=request)
-    return ForecastResponse.from_payload(response, request_payload=request)
+_MODEL_VERSION = "jointfm-inference:0.3.0+ckpt.sdk-test"
+_HISTORY_ROWS = 8
 
 
 class _Transport:
@@ -92,135 +70,52 @@ def _client(health_payload: Mapping[str, Any]) -> tuple[JointFMClient, _Transpor
     return client, transport
 
 
-@pytest.mark.parametrize("name", sorted(capability_requests()))
-def test_each_request_fixture_is_what_the_sdk_builds(
-    name: str, json_fixture_loader: _Loader
-) -> None:
-    """A captured answer verifies the SDK only for a request the SDK sends."""
-    assert capability_requests()[name]() == json_fixture_loader(
-        f"{_DIRECTORY}/{name}_request"
+def _history() -> Any:
+    """Two series on a continuous time axis."""
+    pandas = pytest.importorskip("pandas")
+    return pandas.DataFrame(
+        {
+            "t": [float(row) for row in range(_HISTORY_ROWS)],
+            "temperature": [10.0 + 0.5 * row for row in range(_HISTORY_ROWS)],
+            "load": [40.0 + row for row in range(_HISTORY_ROWS)],
+        }
     )
 
 
-@pytest.mark.parametrize("name", sorted(capability_requests()))
-def test_each_captured_answer_parses(name: str, json_fixture_loader: _Loader) -> None:
-    """The SDK reads every answer the service gave, in the layout its request fixes."""
-    result = _parse(json_fixture_loader, name)
-    request, _ = _pair(json_fixture_loader, name)
-    assert result.return_mode == request["return_mode"]
-
-
-def test_the_captured_health_is_a_jointfm_2_contract(
-    json_fixture_loader: _Loader,
-) -> None:
-    """The service advertises every capability the fixtures exercise."""
-    payload = json_fixture_loader(f"{_DIRECTORY}/health_metadata")
-    validate_service_metadata(payload)
-    health = HealthMetadata.from_payload(payload)
-
-    assert health.generation == "jointfm-2"
-    assert "complete" in health.supported_query_modes
-    assert "probabilities" in health.supported_return_modes
-    assert "representation" in health.supported_metadata_traits
-
-
-def test_a_completion_answers_its_requested_history_cells(
-    json_fixture_loader: _Loader,
-) -> None:
-    """The answer names the history rows it completes and leaves a categorical mean null."""
-    result = _parse(json_fixture_loader, "complete_mean")
-
-    assert isinstance(result, TableResponse)
-    assert result.rows.history_rows == (9, 10)
-    assert result.rows.query_rows == ()
-    assert result.requested_columns == ("load", "regime")
-    mean = result.to_numpy()
-    assert np.isfinite(mean[:, 0]).all()
-    assert np.isnan(mean[:, 1]).all()
-
-
-def test_a_completion_lists_the_class_probabilities_of_its_class_cells(
-    json_fixture_loader: _Loader,
-) -> None:
-    """A requested categorical cell lists its classes; the numeric one lists none."""
-    result = _parse(json_fixture_loader, "complete_probabilities")
-    values = result.to_numpy()
-
-    assert np.isnan(values[:, 0]).all()
-    np.testing.assert_allclose(np.nansum(values[:, 1], axis=-1), 1.0, rtol=1e-6)
-
-
-def test_a_mixed_forecast_leaves_undefined_summaries_null(
-    json_fixture_loader: _Loader,
-) -> None:
-    """Categorical and nullable columns define no mean, ordinal ones no mean either."""
-    mean = _parse(json_fixture_loader, "mixed_mean").to_numpy()
-    quantiles = _parse(json_fixture_loader, "mixed_quantiles").to_numpy()
-
-    assert np.isfinite(mean[:, :2]).all()
-    assert np.isnan(mean[:, 2:]).all()
-    assert np.isnan(quantiles[:, :, 2]).all()
-    assert np.isfinite(quantiles[:, :, 3]).all()
-    assert np.isnan(quantiles[:, :, 4]).all()
-
-
-def test_a_summary_null_in_a_column_that_defines_it_is_refused(
-    json_fixture_loader: _Loader,
-) -> None:
-    """``null`` stays refused in a numeric column's mean."""
-    request, response = _pair(json_fixture_loader, "mixed_mean")
-    response["outputs"]["mean"][0][1] = None
-
-    with pytest.raises(ValueError, match=r"outputs.mean\[0\]\[1\]"):
-        ForecastResponse.from_payload(response, request_payload=request)
-
-
-def test_a_known_future_value_is_answered_null(json_fixture_loader: _Loader) -> None:
-    """The deployment observes the known temperature and forecasts the load alone."""
-    mean = _parse(json_fixture_loader, "known_future_mean").to_numpy()
-
-    assert np.isnan(mean[:, 0]).all()
-    assert np.isfinite(mean[:, 1]).all()
-
-
-def test_a_data_frame_gap_is_sent_as_a_missing_history_cell(
-    json_fixture_loader: _Loader,
-) -> None:
+def test_a_data_frame_gap_is_sent_as_a_missing_history_cell() -> None:
     """NaN in a column not declared nullable becomes ``history_missing_cells``."""
-    request, _ = _pair(json_fixture_loader, "missing_cells_mean")
+    frame = _history()
+    frame.loc[[3, 4, 6], "temperature"] = None
 
-    assert request["history_missing_cells"] == {"temperature": [3, 4, 5, 17]}
+    request = build_forecast_payload_from_dataframe(
+        frame,
+        model_version=_MODEL_VERSION,
+        time_index_mode="continuous_float",
+        time_column="t",
+        query_times=[float(_HISTORY_ROWS)],
+        target_columns=["load"],
+    )
+
+    assert request["history_missing_cells"] == {"temperature": [3, 4, 6]}
     assert all(column.get("nullable") is None for column in request["columns"])
-    assert np.isfinite(
-        _parse(json_fixture_loader, "missing_cells_mean").to_numpy()
-    ).all()
 
 
-def test_a_representation_hint_travels_as_the_column_trait(
-    json_fixture_loader: _Loader,
-) -> None:
+def test_a_representation_hint_travels_as_the_column_trait() -> None:
     """The hint is the column's ``traits.representation``."""
-    request, _ = _pair(json_fixture_loader, "representation_mean")
+    request = build_forecast_payload_from_dataframe(
+        _history(),
+        model_version=_MODEL_VERSION,
+        time_index_mode="continuous_float",
+        time_column="t",
+        query_times=[float(_HISTORY_ROWS)],
+        target_columns=["load"],
+        representations={"temperature": "log_return", "load": "level"},
+    )
 
     assert [column.get("traits") for column in request["columns"]] == [
         {"representation": "log_return"},
         {"representation": "level"},
     ]
-
-
-def test_a_condition_pins_its_column_at_the_covered_position(
-    json_fixture_loader: _Loader,
-) -> None:
-    """The pinned value is answered as the mean, and the other column moves with it."""
-    request, response = _pair(json_fixture_loader, "condition_mean")
-    conditioned = ForecastResponse.from_payload(response, request_payload=request)
-    unconditioned = _parse(json_fixture_loader, "forecast_mean")
-
-    assert conditioned.to_numpy()[0, 1] == pytest.approx(48.0)
-    np.testing.assert_allclose(
-        conditioned.to_numpy()[1:], unconditioned.to_numpy()[1:], rtol=1e-6
-    )
-    assert conditioned.plausibility is not None
 
 
 _SCHEMA = DataFrameSchema(

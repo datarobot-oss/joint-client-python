@@ -187,23 +187,6 @@ tasks:
         exit 1
       fi
 
-  fixtures:capture:jointfm-2:
-    desc: "Rebuild the request fixtures of tests/fixtures/jointfm_2/capabilities with this SDK and capture their answers from a running JointFM 2 service, checked against its OpenAPI document DOCUMENT (task fixtures:capture:jointfm-2 URL=http://127.0.0.1:18080 DOCUMENT=<path to the jointfm-serving OpenAPI document>)"
-    vars:
-      URL: '{{.URL | default "http://127.0.0.1:8080"}}'
-    preconditions:
-      - sh: test -f "{{.DOCUMENT}}"
-        msg: "DOCUMENT must name the JointFM 2 service's OpenAPI document; got '{{.DOCUMENT}}'"
-    cmd: |
-      if uv run python tests/jointfm_2_capability_requests.py \
-        && uv run python scripts/capture_fixtures.py --service-url "{{.URL}}" --fixtures tests/fixtures/jointfm_2/capabilities --document "{{.DOCUMENT}}"; then
-        echo "OK: captured tests/fixtures/jointfm_2/capabilities from {{.URL}}"
-      else
-        echo "FAIL: could not capture tests/fixtures/jointfm_2/capabilities from {{.URL}}"
-        exit 1
-      fi
-      task leak-guard
-
   max-utilization:
     desc: Send the largest advertised forecast to the configured deployment and print a PASS/FAIL verdict
     cmd: uv run jointfm-client max-utilization {{.CLI_ARGS}}

@@ -439,8 +439,8 @@ class JointFMClient:
         carries the values already known at those times, such as a planned
         price, and ``None`` (or NaN in a ``DataFrame``) in every cell to
         forecast: a JointFM 2 deployment observes each known value before it
-        forecasts the other cells, and the answer holds NaN where a value was
-        known. A ``target`` or ``past_dynamic`` column holds no known value,
+        forecasts the other cells, and the answer returns each known value
+        unchanged in its cell. A ``target`` or ``past_dynamic`` column holds no known value,
         and each row leaves at least one cell to forecast. Only a JointFM 2
         deployment reads known future values, so the SDK refuses them for any
         other before sending the request.

@@ -294,7 +294,6 @@ class ForecastOutputs:
         expected_quantiles: Sequence[float] | None = None,
         nullable_columns: frozenset[str] = frozenset(),
         class_mappings: Mapping[str, Mapping[Any, int]] | None = None,
-        known_cells: np.ndarray | None = None,
         summary_undefined_columns: frozenset[str] = frozenset(),
     ) -> Self:
         """Parse and validate the `outputs` block from one forecast response.
@@ -303,11 +302,6 @@ class ForecastOutputs:
         ``quantiles`` the deployment may answer ``null``, because the column
         defines no such summary (:func:`summary_undefined_columns`); there
         ``null`` parses to NaN.
-
-        ``known_cells`` is a boolean ``(query time, requested column)`` array,
-        true at each cell whose known future value the request supplied in
-        ``query_rows``: the deployment observed it and answers ``null`` there,
-        which parses to NaN.
 
         ``class_mappings`` holds, per column name, the request's mapping from
         label to code, which names the classes of a ``probabilities`` answer.
@@ -346,8 +340,6 @@ class ForecastOutputs:
         missing_allowed = np.broadcast_to(
             np.asarray(nullable, dtype=bool), (horizon_count, column_count)
         )
-        if known_cells is not None:
-            missing_allowed = missing_allowed | known_cells
         summary_missing_allowed = missing_allowed | np.asarray(
             [name in summary_undefined_columns for name in requested_columns],
             dtype=bool,
@@ -516,9 +508,9 @@ def _require_float_array(
 
     ``missing_allowed`` is a boolean array that broadcasts against the last
     axes, ``(query time, requested column)``. Where it is true, ``null``
-    becomes NaN: the observed missing state of a nullable column, or a cell
-    whose known future value the request supplied. An array holding a ``null`` is
-    converted element by element, so in that case a numeric string would be
+    becomes NaN: the observed missing state of a nullable column, or a mean
+    or quantile of a column that defines no such summary. An array holding a
+    ``null`` is converted element by element, so in that case a numeric string would be
     read as its number; the server never sends one. Raises ``ValueError``
     naming ``field`` and, for a bad value, its index.
     """
@@ -560,7 +552,7 @@ def _require_float_array(
         index = "".join(f"[{int(i)}]" for i in np.argwhere(refused)[0])
         raise ValueError(
             f"{field}{index} must be finite; null is allowed only in columns the "
-            "request declares nullable, at known future values, and in a mean "
+            "request declares nullable and in a mean "
             "or quantile of a column that defines no such summary"
         )
     array.flags.writeable = False

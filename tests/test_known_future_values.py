@@ -17,9 +17,9 @@
 Outside ``return_mode='log_prob'``, a value in a forecast's ``query_rows`` is a
 value the caller already knows at that query time, such as a planned price. A
 JointFM 2 deployment observes it before it forecasts the other cells and
-answers ``null`` there. The SDK checks what such a value can mean before a
-round trip, refuses to send it to a deployment that would not read it, and
-parses the ``null`` it gets back as NaN.
+returns it unchanged in its cell. The SDK checks what such a value can mean
+before a round trip, refuses to send it to a deployment that would not read
+it, and reads the known values back beside the forecast.
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ _KNOWN_ROWS = (
     {"price": 12.0, "promotion": None, "sales": None},
     {"price": 12.5, "promotion": 1.0, "sales": None},
 )
+_KNOWN_CELLS = np.array([[True, False, False], [True, True, False]])
 
 
 def _schema(price_role: ColumnRole = "feature") -> DataFrameSchema:
@@ -231,28 +232,24 @@ def test_only_a_jointfm_2_deployment_is_sent_known_values(
     assert transport.payloads[0]["query_rows"] == [dict(row) for row in _KNOWN_ROWS]
 
 
-def test_null_at_a_known_cell_parses_to_nan_and_nowhere_else() -> None:
-    """The answer may hold null where a value was known, and only there in a non-nullable column."""
-    known_cells = np.array([[True, False, False], [True, True, False]])
+def test_a_known_cell_holds_its_value_and_null_is_refused_there() -> None:
+    """The answer holds each known value in its cell, so null is refused there as in any cell of a column that is not nullable."""
     outputs = {
         "query_times": [2, 3],
         "requested_columns": ["price", "promotion", "sales"],
-        "mean": [[None, 0.4, 61.0], [None, None, 63.5]],
+        "mean": [[12.0, 0.4, 61.0], [12.5, 1.0, 63.5]],
         "samples": None,
         "quantiles": None,
     }
 
-    parsed = ForecastOutputs.from_payload(
-        outputs, return_mode="mean", known_cells=known_cells
-    )
+    parsed = ForecastOutputs.from_payload(outputs, return_mode="mean")
 
     assert parsed.mean is not None
-    np.testing.assert_array_equal(np.isnan(parsed.mean), known_cells)
-    with pytest.raises(ValueError, match="at known future values"):
+    np.testing.assert_array_equal(parsed.mean[_KNOWN_CELLS], [12.0, 12.5, 1.0])
+    with pytest.raises(ValueError, match="outputs.mean must contain only numbers"):
         ForecastOutputs.from_payload(
-            {**outputs, "mean": [[None, None, 61.0], [None, None, 63.5]]},
+            {**outputs, "mean": [[None, 0.4, 61.0], [12.5, 1.0, 63.5]]},
             return_mode="mean",
-            known_cells=known_cells,
         )
 
 
@@ -305,18 +302,18 @@ class _AnsweringTransport:
         }
 
 
-_KNOWN_CELLS = np.array([[True, False, False], [True, True, False]])
+def _answered(value: float) -> list[list[float]]:
+    """One answer grid holding ``value`` in every drawn cell and each known value in its own."""
+    return [
+        [value if cell is None else cell for cell in row.values()]
+        for row in _KNOWN_ROWS
+    ]
 
 
-def _answered(value: float) -> list[list[float | None]]:
-    """One answer grid holding ``value`` in every cell but the known ones, which hold null."""
-    return [[None if known else value for known in row] for row in _KNOWN_CELLS]
-
-
-def test_split_sample_batches_merge_with_nan_at_the_known_cells(
+def test_split_sample_batches_merge_with_the_known_values_in_their_cells(
     json_fixture_loader: Callable[[str], dict[str, Any]],
 ) -> None:
-    """Above the deployment's sample cap every batch carries the known values, and the merged draws hold NaN there alone."""
+    """Above the deployment's sample cap every batch carries the known values, and every merged draw holds them in their cells."""
     health = json_fixture_loader("jointfm_2/ordered_health_metadata")
     cap = health["max_sample_count"]
     sample_count = 2 * cap + 1
@@ -349,7 +346,7 @@ def test_split_sample_batches_merge_with_nan_at_the_known_cells(
     draws = result.outputs.samples
     assert draws is not None and draws.shape == (sample_count, 2, 3)
     np.testing.assert_array_equal(
-        np.isnan(draws), np.broadcast_to(_KNOWN_CELLS, draws.shape)
+        draws[:, _KNOWN_CELLS], np.broadcast_to([12.0, 12.5, 1.0], (sample_count, 3))
     )
     # Each batch answers its own seed, so the merged draws keep the batch order.
     np.testing.assert_array_equal(
@@ -357,10 +354,10 @@ def test_split_sample_batches_merge_with_nan_at_the_known_cells(
     )
 
 
-def test_quantiles_send_the_known_values_and_read_null_at_their_cells(
+def test_quantiles_send_the_known_values_and_read_them_at_their_cells(
     json_fixture_loader: Callable[[str], dict[str, Any]],
 ) -> None:
-    """Every quantile surface holds NaN at the known cells and its values elsewhere."""
+    """Every quantile surface holds the known values at their cells and its own values elsewhere."""
     levels = (0.1, 0.9)
 
     def quantiles(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -389,14 +386,14 @@ def test_quantiles_send_the_known_values_and_read_null_at_their_cells(
     assert result.outputs.quantiles is not None
     for level, entry in zip(levels, result.outputs.quantiles, strict=True):
         assert entry.quantile == level
-        np.testing.assert_array_equal(np.isnan(entry.values), _KNOWN_CELLS)
+        np.testing.assert_array_equal(entry.values[_KNOWN_CELLS], [12.0, 12.5, 1.0])
         assert set(entry.values[~_KNOWN_CELLS].tolist()) == {level}
 
 
-def test_probabilities_send_the_known_values_and_read_null_at_a_known_class_cell(
+def test_probabilities_send_the_known_values_and_read_all_mass_on_a_known_class(
     json_fixture_loader: Callable[[str], dict[str, Any]],
 ) -> None:
-    """A class cell whose value the caller knows lists no classes, as a cell of a numeric column does."""
+    """A class cell whose value the caller knows lists probability one on that class."""
     columns = (
         ColumnSpec(name="promotion", modality="binary", role="known_dynamic"),
         ColumnSpec(name="sales", modality="numeric", role="target"),
@@ -414,7 +411,7 @@ def test_probabilities_send_the_known_values_and_read_null_at_a_known_class_cell
     def probabilities(payload: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "probabilities": [
-                [None, None, [0.25, 0.75]],
+                [[0.0, 1.0], None, [0.25, 0.75]],
                 [[0.5, 0.5], None, [0.4, 0.6]],
             ]
         }
@@ -430,7 +427,6 @@ def test_probabilities_send_the_known_values_and_read_null_at_a_known_class_cell
     (payload,) = transport.payloads
     assert payload["query_rows"] == [dict(row) for row in known_rows]
     values = result.probabilities.values
-    assert bool(np.isnan(values[0, 0]).all())
-    np.testing.assert_allclose(values[1, 0], [0.5, 0.5])
+    np.testing.assert_allclose(values[:, 0], [[0.0, 1.0], [0.5, 0.5]])
     np.testing.assert_allclose(values[:, 2], [[0.25, 0.75], [0.4, 0.6]])
     assert bool(np.isnan(values[:, 1]).all())

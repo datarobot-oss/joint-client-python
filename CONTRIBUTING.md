@@ -201,11 +201,7 @@ terms, not what keeps their client running.
   runner's, `jointfm_2/` those of a JointFM 2 deployment. Each
   `<name>_request.json` is a request this SDK builds, and each
   `<name>_response.json` and `health_metadata.json` what a running service
-  answered. Never write an answer by hand. `jointfm_2/capabilities/` holds
-  one request per JointFM 2 capability, rebuilt by
-  `tests/jointfm_2_capability_requests.py` and captured by
-  `task fixtures:capture:jointfm-2 URL=<service> DOCUMENT=<its OpenAPI document>`
-  from a running JointFM 2 service.
+  answered. Never write an answer by hand.
 - `tests/test_wire_contract.py` fails while `unknown_contract_terms` finds a
   term of the document the SDK does not read, and while a `jointfm_1/` fixture
   is not a body the document describes.
