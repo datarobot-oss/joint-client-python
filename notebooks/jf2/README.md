@@ -13,6 +13,7 @@ Each notebook demonstrates one capability that a JointFM 2 deployment has and a 
 | `tables.ipynb` | Unordered rows: predict, sample, and score cells of new rows from context rows | `predict_table(...)` |
 | `history_completion.ipynb` | Fill in, or check, cells inside the history | `complete_history(...)` |
 | `column_representations.ipynb` | Mark a column as a level, log level, simple return, log return, or difference | `representations` |
+| `irregular_times.ipynb` | A history read at uneven times and query times at any spacing, as timestamps and as elapsed hours | `time_index_mode`, `time_column`, `query_times` |
 
 ## What a deployment must advertise
 

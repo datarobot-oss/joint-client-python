@@ -150,6 +150,7 @@ def test_example_notebooks_start_with_bootstrap_cell() -> None:
         "jf2/column_representations.ipynb",
         "jf2/column_roles.ipynb",
         "jf2/history_completion.ipynb",
+        "jf2/irregular_times.ipynb",
         "jf2/known_future_values.ipynb",
         "jf2/missing_history_cells.ipynb",
         "jf2/nullable_columns.ipynb",
