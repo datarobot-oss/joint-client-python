@@ -28,6 +28,17 @@ _FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
 GIT_ENVIRONMENT_PREFIX = "GIT_"
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Allow extra service contracts to be checked alongside the packaged one."""
+    parser.addoption(
+        "--service-contract",
+        action="append",
+        metavar="FIXTURES=DOCUMENT",
+        default=[],
+        help="Check a local OpenAPI document and its captured fixture directory.",
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Remove every ``GIT_*`` variable before any fixture or xdist worker starts.
 

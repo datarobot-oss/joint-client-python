@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The runner's OpenAPI document this SDK ships, and the fixtures captured against it."""
+"""Each service's OpenAPI document and the fixtures captured against it."""
 
 from __future__ import annotations
 
@@ -36,12 +36,58 @@ from jointfm_client import (
 
 _DOCUMENT = openapi_document()
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "jointfm_1"
-_FIXTURE_FILES = sorted(_FIXTURES.glob("*.json"))
-_CONTRACT = capture_fixtures.Contract(_DOCUMENT)
-_REQUEST_SCHEMA = _DOCUMENT["paths"]["/predict"]["post"]["requestBody"]["content"][
-    "application/json"
-]["schema"]
 _BAD_REQUEST = 400
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """Pair every fixture with its own service's document, even across equal versions."""
+    if "document" not in metafunc.fixturenames:
+        return
+    services = [(_DOCUMENT, _FIXTURES)]
+    for pair in metafunc.config.getoption("--service-contract"):
+        fixtures, _, path = pair.partition("=")
+        if not fixtures or not path:
+            raise pytest.UsageError("Expected --service-contract=FIXTURES=DOCUMENT")
+        services.append((openapi_document(path=path), Path(fixtures)))
+    if "fixture_file" in metafunc.fixturenames:
+        cases = []
+        for document, directory in services:
+            files = sorted(directory.glob("*.json"))
+            if not files:
+                raise pytest.UsageError(f"No JSON fixtures in {directory}")
+            for file in files:
+                cases.append(
+                    pytest.param(document, file, id=f"{directory.name}/{file.name}")
+                )
+        metafunc.parametrize(("document", "fixture_file"), cases)
+    else:
+        metafunc.parametrize(
+            "document",
+            [pytest.param(doc, id=directory.name) for doc, directory in services],
+        )
+
+
+def test_a_local_document_leaves_the_default_unchanged(tmp_path: Path) -> None:
+    """A caller can inspect two contracts without mutating the packaged copy."""
+    path = tmp_path / "service.json"
+    document = openapi_document()
+    document["info"]["title"] = "Another deployment"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert openapi_document(path=path) == document
+    assert openapi_document() == _DOCUMENT != document
+
+
+def test_an_unreadable_document_never_selects_the_default(tmp_path: Path) -> None:
+    """An explicit path must name a readable JSON document."""
+    path = tmp_path / "missing.json"
+    with pytest.raises(FileNotFoundError):
+        openapi_document(path=path)
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        openapi_document(path=path)
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="OpenAPI document"):
+        openapi_document(path=path)
 
 
 def _schemas(document: dict[str, Any]) -> dict[str, Any]:
@@ -57,38 +103,47 @@ def _read(path: Path) -> Any:
 def _refused(request_path: Path) -> bool:
     """Return whether the service refused the request stored at ``request_path``."""
     name = request_path.name.removesuffix(capture_fixtures.REQUEST_SUFFIX)
-    return bool(
-        _read(_FIXTURES / f"{name}{capture_fixtures.RESPONSE_SUFFIX}")["errors"]
-    )
+    response_path = request_path.with_name(f"{name}{capture_fixtures.RESPONSE_SUFFIX}")
+    return bool(_read(response_path)["errors"])
 
 
-def _check_fixture(path: Path, payload: Any) -> None:
+def _check_fixture(path: Path, payload: Any, document: dict[str, Any]) -> None:
     """Raise unless ``payload``, stored at ``path``, is a body the document describes.
 
     A request the service refused is left unchecked, because breaking the
     request schema is what most refusal fixtures are for.
     """
-    if path.name == capture_fixtures.HEALTH_FIXTURE:
-        _CONTRACT.check_health(payload)
+    contract = capture_fixtures.Contract(document)
+    if path.name.endswith(capture_fixtures.HEALTH_FIXTURE):
+        contract.check_health(payload)
     elif path.name.endswith(capture_fixtures.REQUEST_SUFFIX):
         if not _refused(path):
-            jsonschema.Draft202012Validator(
-                {**_REQUEST_SCHEMA, "components": _DOCUMENT["components"]}
-            ).validate(payload)
+            contract.check_request(payload)
     elif payload["errors"]:
-        _CONTRACT.check_predict(_BAD_REQUEST, payload)
+        contract.check_predict(_BAD_REQUEST, payload)
     else:
-        _CONTRACT.check_predict(200, payload)
+        contract.check_predict(200, payload)
 
 
-def test_the_packaged_document_speaks_the_sdk_schema_version() -> None:
+def test_the_document_speaks_the_sdk_schema_version(document: dict[str, Any]) -> None:
     """The document describes the contract version every request of this SDK names."""
-    assert _DOCUMENT["info"]["version"] == SCHEMA_VERSION
+    assert document["info"]["version"] == SCHEMA_VERSION
 
 
-def test_the_sdk_knows_every_term_of_the_runner_document() -> None:
-    """A runner release that adds a field, mode, or code fails here until the SDK follows."""
-    assert unknown_contract_terms(_DOCUMENT) == ()
+def test_the_sdk_knows_every_term_of_the_document(document: dict[str, Any]) -> None:
+    """A new field, mode or error code fails here until the SDK follows."""
+    assert unknown_contract_terms(document) == ()
+
+
+def test_every_example_is_a_valid_request(document: dict[str, Any]) -> None:
+    """Each service must accept its own documented request examples."""
+    contract = capture_fixtures.Contract(document)
+    examples = document["paths"]["/predict"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["examples"]
+    assert examples
+    for example in examples.values():
+        contract.check_request(example["value"])
 
 
 @pytest.mark.parametrize(
@@ -143,10 +198,11 @@ def test_an_enumerated_health_field_the_sdk_does_not_check_is_reported() -> None
     )
 
 
-@pytest.mark.parametrize("path", _FIXTURE_FILES, ids=lambda path: path.name)
-def test_every_captured_fixture_is_a_body_the_document_describes(path: Path) -> None:
-    """A fixture missing a key the runner always sends, or carrying one it never sends, fails."""
-    _check_fixture(path, _read(path))
+def test_every_captured_fixture_is_a_body_the_document_describes(
+    document: dict[str, Any], fixture_file: Path
+) -> None:
+    """A missing required key or an unexpected key must fail for its service."""
+    _check_fixture(fixture_file, _read(fixture_file), document)
 
 
 @pytest.mark.parametrize(
@@ -172,7 +228,7 @@ def test_a_fixture_that_drifts_from_the_document_fails(
     change(payload)
 
     with pytest.raises(jsonschema.ValidationError):
-        _check_fixture(_FIXTURES / fixture, payload)
+        _check_fixture(_FIXTURES / fixture, payload, _DOCUMENT)
 
 
 def test_the_health_metadata_exposes_every_captured_field() -> None:

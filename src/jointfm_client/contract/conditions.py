@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 import math
 from typing import Any, TypeAlias, cast
 
@@ -28,6 +29,21 @@ from jointfm_client.contract.values import (
 from jointfm_client.contract.vocabulary import (
     ConditionKind,
 )
+
+
+def _condition_datetime(value: str | datetime) -> datetime:
+    """Parse a datetime value independently of the forecast time index."""
+    if isinstance(value, datetime):
+        return value
+    text = value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value
+    return datetime.fromisoformat(text)
+
+
+def _condition_payload_value(
+    value: float | str | datetime | None,
+) -> float | str | None:
+    """Keep numeric values and mapped labels in their declared units."""
+    return value.isoformat() if isinstance(value, datetime) else value
 
 
 def _require_query_time_indices(value: Any) -> tuple[int, ...] | None:
@@ -47,10 +63,11 @@ def _require_query_time_indices(value: Any) -> tuple[int, ...] | None:
 
 @dataclass(frozen=True, slots=True)
 class EqualityCondition:
-    """One column pinned to a value at the future positions it covers.
+    """One column pinned to a value at the query positions it covers.
 
-    ``query_time_indices`` names those positions by index into the request's
-    ``query_times``; ``None`` covers every one of them. An equality condition
+    Use a number in data units, a timestamp, a binary flag or a label
+    from the column's declared mapping. Positions index query times or
+    table query rows from zero. None covers every row. An equality condition
     is an event of probability zero under a continuous head, so the deployment
     answers it analytically rather than by filtering draws. It fixes the
     column's value, so a projection that names the column reads that value back
@@ -59,15 +76,19 @@ class EqualityCondition:
     """
 
     column: str
-    value: float
+    value: float | bool | str | datetime
     query_time_indices: Sequence[int] | None = None
 
     def __post_init__(self) -> None:
         """Reject a pin the service would refuse anyway."""
         _require_string(self.column, field="condition.column")
-        if isinstance(self.value, bool) or not isinstance(self.value, (int, float)):
-            raise ValueError("condition value must be a number")
-        if not math.isfinite(float(self.value)):
+        if not isinstance(self.value, (int, float, str, datetime)):
+            raise ValueError(
+                "condition value must be a number, boolean, timestamp or label"
+            )
+        if not isinstance(self.value, (str, datetime)) and not math.isfinite(
+            self.value
+        ):
             raise ValueError("condition value must be finite")
         object.__setattr__(
             self,
@@ -80,7 +101,7 @@ class EqualityCondition:
         return {
             "column": self.column,
             "kind": "equality",
-            "value": float(self.value),
+            "value": _condition_payload_value(self.value),
             "query_time_indices": _query_time_indices_payload(self),
         }
 
@@ -89,6 +110,7 @@ class EqualityCondition:
 class IntervalCondition:
     """One column confined to a range at the future positions it covers.
 
+    Use numeric endpoints or ISO 8601 timestamps with matching timezone awareness.
     ``None`` on either side leaves the range open, and ``query_time_indices``
     of ``None`` covers every requested position. The region carries positive
     mass, so the deployment answers it by composition on the reduced mixture,
@@ -97,29 +119,41 @@ class IntervalCondition:
     """
 
     column: str
-    lower: float | None = None
-    upper: float | None = None
+    lower: float | datetime | str | None = None
+    upper: float | datetime | str | None = None
     query_time_indices: Sequence[int] | None = None
 
     def __post_init__(self) -> None:
         """Reject a range that bounds nothing or bounds it backwards."""
         _require_string(self.column, field="condition.column")
-        for bound, name in ((self.lower, "lower"), (self.upper, "upper")):
-            if bound is None:
-                continue
-            if isinstance(bound, bool) or not isinstance(bound, (int, float)):
-                raise ValueError(f"condition {name} bound must be a number or None")
-            if not math.isfinite(float(bound)):
-                raise ValueError(f"condition {name} bound must be finite or None")
-        if self.lower is None and self.upper is None:
+        bounds = [v for v in (self.lower, self.upper) if v is not None]
+        if not bounds:
             raise ValueError(
                 "an interval open on both sides conditions nothing; give at least one bound"
             )
-        if (
-            self.lower is not None
-            and self.upper is not None
-            and float(self.lower) >= float(self.upper)
-        ):
+        if any(isinstance(v, (str, datetime)) for v in bounds):
+            stamps = [
+                _condition_datetime(v) for v in bounds if isinstance(v, (str, datetime))
+            ]
+            if len(stamps) != len(bounds):
+                raise ValueError("cannot mix datetime and numeric interval bounds")
+            if len({stamp.utcoffset() is None for stamp in stamps}) > 1:
+                raise ValueError("datetime bounds must agree on timezone awareness")
+            ordered = len(stamps) == 1 or stamps[0] < stamps[1]
+        else:
+            numbers = []
+            for value in bounds:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (float, int))
+                    or not math.isfinite(value)
+                ):
+                    raise ValueError(
+                        "condition bound must be a finite number or datetime"
+                    )
+                numbers.append(value)
+            ordered = len(numbers) == 1 or numbers[0] < numbers[1]
+        if not ordered:
             raise ValueError(
                 f"condition needs lower < upper, got [{self.lower}, {self.upper}]"
             )
@@ -134,8 +168,8 @@ class IntervalCondition:
         return {
             "column": self.column,
             "kind": "interval",
-            "lower": None if self.lower is None else float(self.lower),
-            "upper": None if self.upper is None else float(self.upper),
+            "lower": _condition_payload_value(self.lower),
+            "upper": _condition_payload_value(self.upper),
             "query_time_indices": _query_time_indices_payload(self),
         }
 

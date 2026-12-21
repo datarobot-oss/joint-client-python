@@ -191,6 +191,11 @@ print(health.supported_time_index_modes, health.time_index_encoding)
 - Current SDK package version: `0.18.0`
 - Current JointFM service schema: `schema_version="v6"`
 
+Services with the same schema version can accept different requests. Use
+`jointfm_client.openapi_document()` for the bundled runner contract or
+`jointfm_client.openapi_document(path="service.json")` to inspect a service's
+own OpenAPI file. Reading a document leaves the packaged copy unchanged.
+
 The public API shape is a synchronous low-level `JointFMClient` with `health()`, `health_instances()`, and `predict(payload)` methods plus high-level `forecast(...)`, `forecast_mean(...)`, `forecast_samples(...)`, `forecast_quantiles(...)`, `forecast_log_prob(...)`, `forecast_probabilities(...)`, `predict_table(...)`, and `feature_importance(...)` helpers. The SDK is not a proxy service; callers use it as a local Python library that talks to the hosted or local JointFM endpoint.
 
 SDK package versions are standard Python distribution versions: `[project].version` in `pyproject.toml` is the single declared value, and `jointfm_client.__version__` reports it back from the installed distribution metadata. JointFM `schema_version`, `image_version`, `model_version`, and `checkpoint_version` are service compatibility identifiers carried in configuration, health metadata, requests, and responses. They are not SDK package versions, and changing a deployment pin does not by itself require changing the SDK package version.

@@ -42,7 +42,7 @@ A deployment answers tables when its health metadata lists
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final, Self, TypeAlias
 
 import numpy as np
@@ -68,6 +68,9 @@ from jointfm_client.contract import (
     ColumnRole,
     ColumnSpec,
     ForecastDiagnostics,
+    Condition,
+    ConditionPlausibility,
+    resolve_conditions,
     ForecastRequestMetadata,
     HealthMetadata,
     LogProbScores,
@@ -86,6 +89,7 @@ from jointfm_client.contract.frames import (
     _require_pandas_module,
 )
 from jointfm_client.contract.outputs import (
+    _nullable_outputs,
     _require_float_array,
     _require_none,
     _require_quantile_forecasts,
@@ -99,6 +103,7 @@ from jointfm_client.contract.probabilities import (
 )
 from jointfm_client.contract.request import (
     _require_class_column,
+    validate_condition_value,
     _require_quantiles,
     _require_scored_value,
     _serialize_rows,
@@ -238,8 +243,7 @@ class TableRequest:
     ``history_rows`` holds the context rows and ``query_rows`` the query rows,
     each row a mapping from every declared column name to its value.
     ``requested_cells`` names the cells to predict, as the module docstring
-    describes. A table answers ``query_mode="forecast"`` alone, since it takes
-    no conditions, and every return mode.
+    describes. Conditions refer to requested cells of query rows.
     """
 
     metadata: ForecastRequestMetadata
@@ -251,6 +255,7 @@ class TableRequest:
     quantiles: Sequence[float | int] | None = None
     seed: int | None = None
     history_missing_cells: HistoryMissingCells | None = None
+    condition: Condition | Sequence[Condition] | None = None
 
     def __post_init__(self) -> None:
         """Validate the rows, the requested cells, and the sampling controls.
@@ -264,10 +269,10 @@ class TableRequest:
         """
         if not isinstance(self.metadata, ForecastRequestMetadata):
             raise ValueError("metadata must be a ForecastRequestMetadata")
-        if self.metadata.query_mode != "forecast":
+        expected_mode = "forecast" if self.condition is None else "condition"
+        if self.metadata.query_mode != expected_mode:
             raise ValueError(
-                "a table request takes no conditions, so its query_mode is "
-                f"'forecast'; got {self.metadata.query_mode!r}"
+                f"table query_mode must be {expected_mode!r} for this condition"
             )
         names = [column.name for column in _require_table_columns(self.columns)]
         rows = {
@@ -283,6 +288,30 @@ class TableRequest:
             column_names=names,
             row_counts={part: len(part_rows) for part, part_rows in rows.items()},
         )
+        if self.condition is not None:
+            remaining = masks["query_rows"].copy()
+            for item in resolve_conditions(self.condition):
+                if item.column not in names:
+                    raise ValueError(
+                        f"condition references undeclared column {item.column!r}"
+                    )
+                index = names.index(item.column)
+                validate_condition_value(item, self.columns[index])
+                positions = (
+                    range(len(remaining))
+                    if item.query_time_indices is None
+                    else item.query_time_indices
+                )
+                for position in positions:
+                    if position >= len(remaining) or not remaining[position, index]:
+                        raise ValueError(
+                            f"condition on {item.column!r} must name a requested query cell at row {position}"
+                        )
+                    remaining[position, index] = False
+            if not remaining.any(axis=1).all():
+                raise ValueError(
+                    "leave at least one requested cell unconditioned per query row"
+                )
         scoring = self.metadata.return_mode == "log_prob"
         for part, mask in masks.items():
             for row_index, column_index in np.argwhere(mask):
@@ -332,6 +361,10 @@ class TableRequest:
             },
         )
         payload = self.metadata.to_payload()
+        if self.condition is not None:
+            payload["conditions"] = [
+                item.to_payload() for item in resolve_conditions(self.condition)
+            ]
         payload["time_index_mode"] = TABLE_TIME_INDEX_MODE
         payload["columns"] = [column.to_payload() for column in self.columns]
         payload["history_rows"] = _serialize_rows(
@@ -371,6 +404,7 @@ def build_table_payload(
     history_rows: Sequence[Mapping[str, Any]],
     query_rows: Sequence[Mapping[str, Any]],
     requested_cells: RequestedCells,
+    condition: Condition | Sequence[Condition] | None = None,
     return_mode: ReturnMode = "mean",
     n_samples: int | None = None,
     quantiles: Sequence[float | int] | None = None,
@@ -384,11 +418,13 @@ def build_table_payload(
             model_version=model_version,
             schema_version=schema_version,
             return_mode=return_mode,
+            query_mode="forecast" if condition is None else "condition",
         ),
         columns=columns,
         history_rows=history_rows,
         query_rows=query_rows,
         requested_cells=requested_cells,
+        condition=condition,
         n_samples=n_samples,
         quantiles=quantiles,
         seed=seed,
@@ -402,6 +438,7 @@ def build_table_payload_from_dataframe(
     *,
     model_version: str,
     requested_cells: RequestedCells,
+    condition: Condition | Sequence[Condition] | None = None,
     columns: Sequence[ColumnSpec] | None = None,
     return_mode: ReturnMode = "mean",
     n_samples: int | None = None,
@@ -483,6 +520,7 @@ def build_table_payload_from_dataframe(
             query_rows, column_specs, masks["query_rows"], field="query_rows"
         ),
         requested_cells=requested_cells,
+        condition=condition,
         return_mode=return_mode,
         n_samples=n_samples,
         quantiles=quantiles,
@@ -620,6 +658,7 @@ class _TableExpectations:
     requested_columns: tuple[str, ...]
     requested_cells: np.ndarray
     nullable: tuple[bool, ...]
+    timestamps: tuple[bool, ...]
     summary_undefined: tuple[bool, ...]
     class_columns: _ClassColumns
     history_row_count: int
@@ -690,6 +729,10 @@ def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectation
         rows=TableRows.from_masks(masks),
         requested_columns=tuple(names[index] for index in answer_columns),
         requested_cells=cells,
+        timestamps=tuple(
+            columns[i].get("time_value_kind") == "absolute_datetime"
+            for i in answer_columns
+        ),
         nullable=tuple(
             columns[index].get("nullable") is True for index in answer_columns
         ),
@@ -719,7 +762,8 @@ def _check_table_cells(
     where ``null`` is a draw of the missing state, or, in a mean or quantile,
     a column that defines no such summary.
     """
-    answered = ~np.isnan(array)
+    # NaN is the only missing sentinel in both numeric and datetime arrays.
+    answered = np.equal(array, array)
     stray = answered & ~requested
     if stray.any():
         index = "".join(f"[{int(i)}]" for i in np.argwhere(stray)[0])
@@ -752,6 +796,7 @@ def _require_table_array(
         value,
         field=field,
         expected_shape=(*leading, *expect.requested_cells.shape),
+        timestamps=expect.timestamps,
         missing_allowed=(True,) * len(expect.requested_columns),
     )
     _check_table_cells(
@@ -781,6 +826,13 @@ class TableResponse:
     rows: TableRows
     requested_columns: tuple[str, ...]
     requested_cells: np.ndarray
+    query_mode: str
+    plausibility: ConditionPlausibility | None
+    missing_probabilities: np.ndarray | None = field(default=None, kw_only=True)
+    present_mean: np.ndarray | None = field(default=None, kw_only=True)
+    present_quantiles: tuple[QuantileForecast, ...] | None = field(
+        default=None, kw_only=True
+    )
     diagnostics: ForecastDiagnostics
     errors: tuple[StructuredError, ...]
 
@@ -849,7 +901,13 @@ class TableResponse:
                 "table response return_mode mismatch: "
                 f"expected {expect.return_mode!r}, got {return_mode!r}"
             )
-        _require_none(payload.get("plausibility"), field="plausibility")
+        plausibility = None
+        if query_mode == "condition":
+            plausibility = ConditionPlausibility.from_payload(
+                _require_mapping(payload.get("plausibility"), field="plausibility")
+            )
+        else:
+            _require_none(payload.get("plausibility"), field="plausibility")
 
         outputs = _require_mapping(payload.get("outputs"), field="outputs")
         _require_none(outputs.get("query_times"), field="outputs.query_times")
@@ -898,9 +956,20 @@ class TableResponse:
             ),
             "head": _require_string(payload.get("head"), field="head"),
             "return_mode": return_mode,
+            "query_mode": query_mode,
+            "plausibility": plausibility,
             "rows": rows,
             "requested_columns": requested_columns,
             "requested_cells": expect.requested_cells,
+            **_nullable_outputs(
+                outputs,
+                return_mode=return_mode,
+                shape=expect.requested_cells.shape,
+                timestamps=expect.timestamps,
+                nullable=expect.nullable,
+                requested=expect.requested_cells,
+                levels=expect.quantiles,
+            ),
             "diagnostics": diagnostics,
             "errors": _structured_error_tuple(payload.get("errors")),
         }
@@ -940,6 +1009,7 @@ class TableResponse:
                 expected_quantiles=expect.quantiles,
                 expected_horizon_count=row_count,
                 expected_column_count=column_count,
+                timestamps=expect.timestamps,
                 missing_allowed=(True,) * column_count,
             )
             for index, entry in enumerate(quantiles):
@@ -981,7 +1051,8 @@ class TableResponse:
 class TableMeanResult(TableResponse):
     """Parsed means of the requested cells.
 
-    ``mean`` is a read-only float64 array with axis order ``(row, column)``.
+    Values use float64 for numeric results and object dtype for results that
+    include datetime columns. ``mean`` is a read-only array with axis order ``(row, column)``.
     """
 
     mean: np.ndarray
@@ -1003,7 +1074,8 @@ class TableMeanResult(TableResponse):
 class TableSampleResult(TableResponse):
     """Parsed joint draws of the requested cells.
 
-    ``samples`` is a read-only float64 array with axis order
+    Values use float64 for numeric results and object dtype for results that
+    include datetime columns. ``samples`` is a read-only array with axis order
     ``(sample, row, column)``. The cells of one row in one draw belong
     together.
     """

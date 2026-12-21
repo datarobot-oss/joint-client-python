@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -94,6 +94,11 @@ class ForecastResponse:
     diagnostics: ForecastDiagnostics
     errors: tuple[StructuredError, ...]
     plausibility: ConditionPlausibility | None
+    missing_probabilities: np.ndarray | None = field(default=None, kw_only=True)
+    present_mean: np.ndarray | None = field(default=None, kw_only=True)
+    present_quantiles: tuple[QuantileForecast, ...] | None = field(
+        default=None, kw_only=True
+    )
 
     @property
     def outputs(self) -> ForecastOutputs:
@@ -193,6 +198,7 @@ class ForecastResponse:
             expected_requested_column_count=expectations.requested_column_count,
             expected_sample_count=expectations.n_samples,
             expected_quantiles=expectations.quantiles,
+            datetime_columns=expectations.datetime_columns,
             nullable_columns=expectations.nullable_columns,
             class_mappings=expectations.class_mappings,
             summary_undefined_columns=expectations.summary_undefined_columns,
@@ -257,6 +263,9 @@ class ForecastResponse:
             "query_mode": query_mode,
             "return_mode": return_mode,
             "query_times": outputs.query_times,
+            "missing_probabilities": outputs.missing_probabilities,
+            "present_mean": outputs.present_mean,
+            "present_quantiles": outputs.present_quantiles,
             "requested_columns": outputs.requested_columns,
             "diagnostics": diagnostics,
             "errors": _structured_error_tuple(payload.get("errors")),
@@ -291,7 +300,8 @@ class ForecastResponse:
 class MeanForecastResult(ForecastResponse):
     """Parsed mean forecast values with shared metadata and conversion helpers.
 
-    ``mean`` is a read-only float64 array with axis order ``(horizon, column)``.
+    Values use float64 for numeric results and object dtype for results that
+    include datetime columns. ``mean`` is a read-only array with axis order ``(horizon, column)``.
     """
 
     mean: np.ndarray
@@ -303,6 +313,9 @@ class MeanForecastResult(ForecastResponse):
             query_times=self.query_times,
             requested_columns=self.requested_columns,
             mean=self.mean,
+            missing_probabilities=self.missing_probabilities,
+            present_mean=self.present_mean,
+            present_quantiles=self.present_quantiles,
         )
 
     def to_numpy(self) -> np.ndarray:
@@ -330,7 +343,8 @@ class MeanForecastResult(ForecastResponse):
 class SampleForecastResult(ForecastResponse):
     """Parsed sampled forecast trajectories with shared metadata and conversions.
 
-    ``samples`` is a read-only float64 array with axis order
+    Values use float64 for numeric results and object dtype for results that
+    include datetime columns. ``samples`` is a read-only array with axis order
     ``(sample, horizon, column)``.
     """
 
@@ -343,6 +357,9 @@ class SampleForecastResult(ForecastResponse):
             query_times=self.query_times,
             requested_columns=self.requested_columns,
             samples=self.samples,
+            missing_probabilities=self.missing_probabilities,
+            present_mean=self.present_mean,
+            present_quantiles=self.present_quantiles,
         )
 
     def to_numpy(self) -> np.ndarray:
@@ -383,6 +400,9 @@ class QuantileForecastResult(ForecastResponse):
             query_times=self.query_times,
             requested_columns=self.requested_columns,
             quantiles=self.quantiles,
+            missing_probabilities=self.missing_probabilities,
+            present_mean=self.present_mean,
+            present_quantiles=self.present_quantiles,
         )
 
     @property
@@ -434,6 +454,9 @@ class LogProbResult(ForecastResponse):
             query_times=self.query_times,
             requested_columns=self.requested_columns,
             log_prob=self.log_prob,
+            missing_probabilities=self.missing_probabilities,
+            present_mean=self.present_mean,
+            present_quantiles=self.present_quantiles,
         )
 
     def to_numpy(self) -> np.ndarray:
@@ -498,6 +521,9 @@ class ClassProbabilityForecastResult(ForecastResponse):
             query_times=self.query_times,
             requested_columns=self.requested_columns,
             probabilities=self.probabilities,
+            missing_probabilities=self.missing_probabilities,
+            present_mean=self.present_mean,
+            present_quantiles=self.present_quantiles,
         )
 
     def to_numpy(self) -> np.ndarray:
@@ -548,6 +574,7 @@ class _ForecastResponseExpectations:
     requested_column_count: int | None = None
     n_samples: int | None = None
     quantiles: tuple[float, ...] | None = None
+    datetime_columns: frozenset[str] = frozenset()
     nullable_columns: frozenset[str] = frozenset()
     class_mappings: Mapping[str, Mapping[Any, int]] | None = None
     summary_undefined_columns: frozenset[str] = frozenset()
@@ -618,6 +645,11 @@ def _forecast_response_expectations(
         quantiles=None
         if quantiles_value is None
         else tuple(_require_quantiles(quantiles_value)),
+        datetime_columns=frozenset(
+            _require_string(c.get("name"), field="columns.name")
+            for c in _request_columns(request_payload)
+            if c.get("time_value_kind") == "absolute_datetime"
+        ),
         nullable_columns=_nullable_column_names(request_payload),
         class_mappings=_class_mappings(request_payload),
         summary_undefined_columns=summary_undefined_columns(

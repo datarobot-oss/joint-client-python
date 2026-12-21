@@ -113,6 +113,10 @@ class Contract:
         content = self._predict["requestBody"]["content"]["application/json"]
         return tuple(name for name in content["examples"] if name != HEALTH_EXAMPLE)
 
+    def check_request(self, payload: Any) -> None:
+        """Raise unless the request matches the documented POST /predict body."""
+        self._validate(self._predict["requestBody"], payload)
+
     def check_health(self, payload: Any) -> None:
         """Raise ``jsonschema.ValidationError`` unless ``payload`` is a documented health answer."""
         self._validate(self._health["responses"]["200"], payload)
@@ -129,9 +133,9 @@ class Contract:
             raise ValueError(f"POST /predict documents no answer with status {status}")
         self._validate(responses[str(status)], payload)
 
-    def _validate(self, response: Mapping[str, Any], payload: Any) -> None:
-        """Validate ``payload`` against one documented response body."""
-        schema = response["content"]["application/json"]["schema"]
+    def _validate(self, body: Mapping[str, Any], payload: Any) -> None:
+        """Validate a request or response against its documented JSON body."""
+        schema = body["content"]["application/json"]["schema"]
         jsonschema.Draft202012Validator(
             {**schema, "components": self._document["components"]}
         ).validate(payload)
@@ -254,11 +258,7 @@ def main() -> None:
         help="Refuse a service whose image_version differs (default: accept any)",
     )
     arguments = parser.parse_args()
-    document = (
-        openapi_document()
-        if arguments.document is None
-        else _read_json(arguments.document)
-    )
+    document = openapi_document(path=arguments.document)
     written = capture(
         service_url=arguments.service_url.rstrip("/"),
         fixtures=arguments.fixtures,

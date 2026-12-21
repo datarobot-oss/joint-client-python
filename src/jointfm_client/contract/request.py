@@ -24,7 +24,9 @@ from typing import Any
 
 from jointfm_client.contract.conditions import (
     Condition,
+    _condition_datetime,
     EqualityCondition,
+    IntervalCondition,
     _covers,
     resolve_conditions,
 )
@@ -272,6 +274,60 @@ def _require_class_column(
         )
 
 
+def validate_condition_value(condition: Condition, column: ColumnSpec) -> None:
+    """Validate the premise in the declared column's data units before submission."""
+    if column.time_value_kind == "absolute_datetime":
+        values = (
+            (condition.lower, condition.upper)
+            if isinstance(condition, IntervalCondition)
+            else (condition.value,)
+        )
+        for stamp in values:
+            if stamp is None:
+                continue
+            if not isinstance(stamp, (str, datetime)):
+                raise ValueError(f"{column.name!r} needs a datetime condition")
+            _condition_datetime(stamp)
+        return
+    if isinstance(condition, IntervalCondition):
+        if isinstance(condition.lower, (str, datetime)) or isinstance(
+            condition.upper, (str, datetime)
+        ):
+            raise ValueError("datetime intervals need a datetime value column")
+        if column.modality in ("binary", "categorical", "ordinal"):
+            raise ValueError(f"{column.name!r} requires an equality condition")
+        if (
+            column.modality == "count"
+            and condition.upper is not None
+            and condition.upper < math.ceil(max(0, condition.lower or 0))
+        ):
+            raise ValueError(
+                f"interval for {column.name!r} contains no nonnegative integer"
+            )
+        return
+    value = condition.value
+    if isinstance(value, datetime):
+        raise ValueError("datetime conditions need a datetime value column")
+    if isinstance(value, str):
+        if (
+            column.modality not in ("ordinal", "categorical")
+            or column.mapping is None
+            or value not in column.mapping
+        ):
+            raise ValueError(f"unknown condition label {value!r} for {column.name!r}")
+        value = column.mapping[value]
+    if isinstance(value, bool) and column.modality != "binary":
+        raise ValueError("a boolean condition needs a binary column")
+    if column.modality in ("binary", "categorical", "ordinal", "count"):
+        size = (
+            2
+            if column.modality == "binary"
+            else column.vocabulary_size or column.level_count
+        )
+        if value < 0 or value != int(value) or (size is not None and value >= size):
+            raise ValueError(f"invalid {column.modality} condition for {column.name!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class ForecastRequestMetadata:
     """Version and mode metadata for one forecast request."""
@@ -404,7 +460,7 @@ class ForecastRequest:
         """
         assert self.condition is not None
         conditions = resolve_conditions(self.condition)
-        declared = {column.name for column in self.schema.columns}
+        declared = {column.name: column for column in self.schema.columns}
         unknown = [
             condition.column
             for condition in conditions
@@ -414,6 +470,7 @@ class ForecastRequest:
             raise ValueError(f"condition references undeclared columns {unknown}")
         horizon_count = len(_require_sequence(self.query_times, field="query_times"))
         for condition in conditions:
+            validate_condition_value(condition, declared[condition.column])
             outside = [
                 index
                 for index in condition.query_time_indices or ()

@@ -33,6 +33,7 @@ from collections.abc import Mapping
 import dataclasses
 from importlib import resources
 import json
+from pathlib import Path
 from typing import Any, Final
 
 from jointfm_client.contract import (
@@ -65,18 +66,22 @@ PASSED_THROUGH_HEALTH_FIELDS: Final[frozenset[str]] = frozenset(
 )
 
 
-def openapi_document() -> dict[str, Any]:
-    """Return the OpenAPI document of the runner release this SDK speaks.
+def openapi_document(*, path: str | Path | None = None) -> dict[str, Any]:
+    """Read the packaged runner contract or a service's own OpenAPI document.
 
-    Each call parses the packaged copy anew, so a caller may change the
-    returned mapping freely.
+    Services can share a schema version while accepting different requests.
+    Pass the path to the intended service's JSON file to read its contract.
+    Each call parses a fresh copy. I/O and JSON errors propagate to the caller.
     """
-    text = (
-        resources.files("jointfm_client")
-        .joinpath(OPENAPI_FILE_NAME)
-        .read_text(encoding="utf-8")
+    source = (
+        resources.files("jointfm_client").joinpath(OPENAPI_FILE_NAME)
+        if path is None
+        else Path(path)
     )
-    return json.loads(text)
+    document = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or "openapi" not in document:
+        raise ValueError(f"Expected an OpenAPI document in {source}")
+    return document
 
 
 def unknown_contract_terms(document: Mapping[str, Any]) -> tuple[str, ...]:

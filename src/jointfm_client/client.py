@@ -741,6 +741,7 @@ class JointFMClient:
         n_samples: int | None = None,
         seed: int | None = None,
         query_rows: Any | None = None,
+        condition: Condition | Sequence[Condition] | None = None,
     ) -> ClassProbabilityForecastResult:
         """Forecast class probabilities through the shared forecast validation path.
 
@@ -770,6 +771,7 @@ class JointFMClient:
                 n_samples=n_samples,
                 seed=seed,
                 query_rows=query_rows,
+                condition=condition,
             ),
         )
 
@@ -779,6 +781,7 @@ class JointFMClient:
         *,
         query_rows: Any,
         requested_cells: RequestedCells,
+        condition: Condition | Sequence[Condition] | None = None,
         columns: Sequence[ColumnSpec] | None = None,
         return_mode: ReturnMode = "mean",
         model_version: str | None = None,
@@ -822,6 +825,9 @@ class JointFMClient:
         each requested cell of a ``binary``, ``categorical``, or ``ordinal``
         column, from a deployment that advertises the mode.
 
+        A condition covers requested cells of query rows. Its zero-based indices
+        count query rows only. Leave at least one requested cell free per row.
+
         The deployment reads each query row against the context rows and its
         own cells alone, so its answer does not depend on which other query
         rows share the request. The result covers the rows and columns that
@@ -834,6 +840,8 @@ class JointFMClient:
         """
         self._require_predict_url("predict_table")
         require_table_support(self.health(cache=True))
+        if condition is not None:
+            require_condition_support(self.health(cache=True), condition)
         if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
             require_class_probability_support(self.health(cache=True))
         resolved_model_version = self._resolve_model_version(
@@ -849,6 +857,7 @@ class JointFMClient:
                 history_rows=cast(Sequence[Mapping[str, Any]], history),
                 query_rows=cast(Sequence[Mapping[str, Any]], query_rows),
                 requested_cells=requested_cells,
+                condition=condition,
                 return_mode=return_mode,
                 n_samples=n_samples,
                 quantiles=quantiles,
@@ -867,6 +876,7 @@ class JointFMClient:
                 query_rows,
                 model_version=resolved_model_version,
                 requested_cells=requested_cells,
+                condition=condition,
                 columns=columns,
                 return_mode=return_mode,
                 n_samples=n_samples,
@@ -1826,11 +1836,13 @@ class _SampleBatchMerger:
                     else len(merged_samples)
                 ),
                 interval_estimator=first_result.diagnostics.interval_estimator,
+                importance_estimator=first_result.diagnostics.importance_estimator,
             ),
             # Every batch answers the same request, so what the model thinks of
             # the conditions does not vary across them; the region probability
             # reported here is the first batch's estimate of it.
             plausibility=first_result.plausibility,
+            missing_probabilities=first_result.missing_probabilities,
             errors=(),
             samples=merged_samples,
         )

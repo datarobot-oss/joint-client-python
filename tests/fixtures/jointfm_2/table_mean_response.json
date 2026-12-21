@@ -14,7 +14,7 @@
     "mean": [
       [
         null,
-        327.39755
+        327.4739
       ],
       [
         null,
@@ -25,6 +25,7 @@
         327.39435
       ]
     ],
+    "probabilities": null,
     "quantiles": null,
     "query_times": null,
     "requested_columns": [

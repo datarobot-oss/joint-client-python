@@ -202,9 +202,17 @@ terms, not what keeps their client running.
   `<name>_request.json` is a request this SDK builds, and each
   `<name>_response.json` and `health_metadata.json` what a running service
   answered. Never write an answer by hand.
-- `tests/test_wire_contract.py` fails while `unknown_contract_terms` finds a
-  term of the document the SDK does not read, and while a `jointfm_1/` fixture
-  is not a body the document describes.
+- `tests/test_wire_contract.py` checks the version, vocabulary, example
+  requests and captured fixtures against each service's own document.
+
+To check another service alongside the runner, pass its fixture directory
+and local OpenAPI file together. Repeat the option for each additional
+service. Keep external documents outside the checkout. Only the runner's
+document belongs in `contract:sync`.
+
+```sh
+task run -- pytest tests/test_wire_contract.py --service-contract=<fixture-directory>=<document-path>
+```
 
 A deployment can serve a runner version that no public release holds: its
 version carries a local version label after a `+`, which PyPI refuses. The

@@ -26,6 +26,7 @@ refuses on, so acting on them stays the caller's decision.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from typing import Any, cast
 
 import numpy as np
@@ -46,6 +47,7 @@ from jointfm_client import (
     MeanForecastResult,
     SampleForecastResult,
     build_forecast_payload,
+    build_table_payload,
     build_forecast_payload_from_dataframe,
     require_condition_support,
     resolve_conditions,
@@ -117,6 +119,82 @@ def _health(
         max_sample_count=10000,
         max_concurrent_requests=1,
     )
+
+
+@pytest.mark.parametrize(
+    ("modality", "value", "fields"),
+    [
+        ("binary", True, {}),
+        ("categorical", "blue", dict(vocabulary_size=2, mapping={"red": 0, "blue": 1})),
+        ("ordinal", "high", dict(level_count=2, mapping={"low": 0, "high": 1})),
+        ("count", 3, {}),
+    ],
+)
+def test_table_condition_preserves_value(
+    modality: Any, value: Any, fields: dict[str, Any]
+) -> None:
+    """A table condition selects requested cells by query row."""
+    condition = EqualityCondition(column="state", value=value, query_time_indices=[0])
+    payload = build_table_payload(
+        model_version=_MODEL_VERSION,
+        columns=[
+            ColumnSpec(name="state", modality=modality, **fields),
+            ColumnSpec(name="y", modality="numeric"),
+        ],
+        history_rows=[{"state": 0, "y": 1.5}],
+        query_rows=[{"state": None, "y": None}],
+        requested_cells={"query_rows": {"state": [0], "y": [0]}},
+        condition=condition,
+    )
+    assert payload["query_mode"] == "condition"
+    assert payload["conditions"] == [condition.to_payload()]
+    assert type(payload["conditions"][0]["value"]) is type(value)
+
+
+@pytest.mark.parametrize("value", [True, "high"])
+def test_numeric_column_rejects_label(value: bool | str) -> None:
+    """Validate a label against the column schema at request construction."""
+    with pytest.raises(ValueError, match="boolean|label"):
+        _request(EqualityCondition(column="driver", value=value))
+
+
+@pytest.mark.parametrize("kind", ["equality", "interval"])
+def test_datetime_conditions_in_table_payload(kind: str) -> None:
+    """Preserve timestamps and nullable columns in a table condition."""
+    stamp = datetime(2026, 1, 4, 12, tzinfo=timezone.utc)
+    condition = (
+        EqualityCondition("due", stamp)
+        if kind == "equality"
+        else IntervalCondition("due", lower=stamp, upper="2026-01-05T12:00:00Z")
+    )
+    payload = build_table_payload(
+        model_version=_MODEL_VERSION,
+        columns=[
+            ColumnSpec(
+                name="due", modality="time_value", time_value_kind="absolute_datetime"
+            ),
+            ColumnSpec(name="y", modality="numeric", nullable=True),
+        ],
+        history_rows=[{"due": "2026-01-01T00:00:00Z", "y": 1.0}],
+        query_rows=[{"due": None, "y": None}],
+        requested_cells={"query_rows": {"due": [0], "y": [0]}},
+        condition=condition,
+    )
+    premise = payload["conditions"][0]
+    assert premise["value" if kind == "equality" else "lower"] == stamp.isoformat()
+    assert payload["columns"][1]["nullable"] is True
+
+
+def test_datetime_bounds_must_agree() -> None:
+    """Check ordering by instant and keep numeric conditions distinct."""
+    with pytest.raises(ValueError, match="lower < upper"):
+        IntervalCondition("due", "2026-04-01T12:00:00Z", "2026-04-01T13:00:00+02:00")
+    with pytest.raises(ValueError, match="timezone awareness"):
+        IntervalCondition("due", "2026-04-01", "2026-04-02T00:00:00Z")
+    with pytest.raises(ValueError, match="cannot mix"):
+        IntervalCondition("due", 0.0, "2026-04-01")
+    with pytest.raises(ValueError, match="datetime value column"):
+        _request(IntervalCondition("driver", lower="2026-04-01"))
 
 
 def test_an_equality_condition_rejects_a_value_it_cannot_pin() -> None:

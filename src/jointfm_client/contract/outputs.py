@@ -23,6 +23,8 @@ from typing import Any, Final, Self
 
 import numpy as np
 
+from jointfm_client.contract.conditions import _condition_datetime
+
 from jointfm_client.contract.values import (
     _optional_int,
     _optional_positive_int,
@@ -141,15 +143,26 @@ class ForecastDiagnostics:
     seed: int | None = None
     condition_draws: int | None = None
     interval_estimator: IntervalEstimator | None = None
+    importance_estimator: IntervalEstimator | None = None
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> Self:
         """Parse response diagnostics from a service payload."""
         raw_estimator = payload.get("interval_estimator")
+        importance = payload.get("importance_estimator")
         return cls(
             condition_draws=_optional_positive_int(
                 payload.get("condition_draws"),
                 field="diagnostics.condition_draws",
+            ),
+            importance_estimator=(
+                None
+                if importance is None
+                else IntervalEstimator.from_payload(
+                    _require_mapping(
+                        importance, field="diagnostics.importance_estimator"
+                    )
+                )
             ),
             interval_estimator=(
                 None
@@ -176,7 +189,8 @@ class ForecastDiagnostics:
 class QuantileForecast:
     """One quantile surface aligned to the response horizon and requested columns.
 
-    ``values`` is a read-only float64 array with axis order ``(horizon, column)``.
+    ``values`` is a read-only array with axis order ``(horizon, column)``.
+    It uses float64 for numeric results and object dtype with datetime columns.
     """
 
     quantile: float
@@ -281,6 +295,9 @@ class ForecastOutputs:
     quantiles: tuple[QuantileForecast, ...] | None = None
     log_prob: LogProbScores | None = None
     probabilities: ClassProbabilities | None = None
+    missing_probabilities: np.ndarray | None = None
+    present_mean: np.ndarray | None = None
+    present_quantiles: tuple[QuantileForecast, ...] | None = None
 
     @classmethod
     def from_payload(
@@ -292,6 +309,7 @@ class ForecastOutputs:
         expected_requested_column_count: int | None = None,
         expected_sample_count: int | None = None,
         expected_quantiles: Sequence[float] | None = None,
+        datetime_columns: frozenset[str] = frozenset(),
         nullable_columns: frozenset[str] = frozenset(),
         class_mappings: Mapping[str, Mapping[Any, int]] | None = None,
         summary_undefined_columns: frozenset[str] = frozenset(),
@@ -336,6 +354,7 @@ class ForecastOutputs:
 
         horizon_count = len(query_times)
         column_count = len(requested_columns)
+        timestamps = tuple(name in datetime_columns for name in requested_columns)
         nullable = tuple(name in nullable_columns for name in requested_columns)
         missing_allowed = np.broadcast_to(
             np.asarray(nullable, dtype=bool), (horizon_count, column_count)
@@ -355,6 +374,7 @@ class ForecastOutputs:
                 payload.get("mean"),
                 field="outputs.mean",
                 expected_shape=(horizon_count, column_count),
+                timestamps=timestamps,
                 missing_allowed=summary_missing_allowed,
             )
         elif return_mode == "samples":
@@ -362,6 +382,7 @@ class ForecastOutputs:
                 payload.get("samples"),
                 field="outputs.samples",
                 expected_shape=(expected_sample_count, horizon_count, column_count),
+                timestamps=timestamps,
                 missing_allowed=missing_allowed,
             )
         elif return_mode == "quantiles":
@@ -371,6 +392,7 @@ class ForecastOutputs:
                 expected_quantiles=expected_quantiles,
                 expected_horizon_count=horizon_count,
                 expected_column_count=column_count,
+                timestamps=timestamps,
                 missing_allowed=summary_missing_allowed,
             )
         elif return_mode == "log_prob":
@@ -406,6 +428,14 @@ class ForecastOutputs:
             quantiles=quantiles,
             log_prob=log_prob,
             probabilities=probabilities,
+            **_nullable_outputs(
+                payload,
+                return_mode=return_mode,
+                shape=(horizon_count, column_count),
+                timestamps=timestamps,
+                nullable=nullable,
+                levels=expected_quantiles,
+            ),
         )
 
 
@@ -495,9 +525,13 @@ def _require_float_array(
     *,
     field: str,
     expected_shape: tuple[int | None, ...],
+    timestamps: Sequence[bool] = (),
     missing_allowed: np.ndarray | Sequence[bool] | None = None,
 ) -> np.ndarray:
-    """Parse one nested JSON array of finite numbers into a read-only float64 array.
+    """Read a numeric array, decoding declared timestamp columns as datetimes.
+
+    With timestamps the array has object dtype and uses NaN for missing cells.
+    Otherwise the array has float64 dtype. Both are read-only.
 
     ``expected_shape`` fixes the number of axes, and each entry that is not
     ``None`` fixes that axis's length. NumPy first infers the element type
@@ -515,7 +549,7 @@ def _require_float_array(
     naming ``field`` and, for a bad value, its index.
     """
     try:
-        raw = np.asarray(value)
+        raw = np.asarray(value, dtype=object if any(timestamps) else None)
     except ValueError as error:
         raise ValueError(
             f"{field} must be a rectangular array of numbers: {error}"
@@ -525,10 +559,6 @@ def _require_float_array(
         if missing_allowed is None
         else np.asarray(missing_allowed, dtype=bool)
     )
-    if raw.dtype.kind == "O" and allowed.any():
-        raw = _nulls_as_nan(raw, field=field)
-    if raw.dtype.kind not in _NUMERIC_ARRAY_KINDS:
-        raise ValueError(f"{field} must contain only numbers; got {raw.dtype} values")
     if raw.ndim != len(expected_shape):
         raise ValueError(
             f"{field} must have {len(expected_shape)} axes; got shape {raw.shape}"
@@ -541,6 +571,27 @@ def _require_float_array(
                 f"{field} length mismatch on axis {axis}: "
                 f"expected {expected}, got {actual}"
             )
+    if any(timestamps):
+        array = raw.copy() if raw is value else raw
+        missing_cells = np.broadcast_to(allowed, array.shape)
+        for index in np.ndindex(array.shape):
+            item = array[index]
+            if item is None and missing_cells[index]:
+                array[index] = np.nan
+            elif timestamps[index[-1]]:
+                if not isinstance(item, str):
+                    raise ValueError(f"{field}{index} needs an ISO 8601 timestamp")
+                array[index] = _condition_datetime(item)
+            elif isinstance(item, (float, int)) and math.isfinite(item):
+                array[index] = float(item)
+            else:
+                raise ValueError(f"{field}{index} needs a finite number")
+        array.flags.writeable = False
+        return array
+    if raw.dtype.kind == "O" and allowed.any():
+        raw = _nulls_as_nan(raw, field=field)
+    if raw.dtype.kind not in _NUMERIC_ARRAY_KINDS:
+        raise ValueError(f"{field} must contain only numbers; got {raw.dtype} values")
     # A decoded JSON list yields a fresh array that is already float64, so no
     # copy is needed; a caller's own array is copied so that marking the result
     # read-only never freezes the caller's buffer.
@@ -569,6 +620,74 @@ def _nulls_as_nan(raw: np.ndarray, *, field: str) -> np.ndarray:
         raise ValueError(f"{field} must contain only numbers and nulls") from error
 
 
+def _nullable_outputs(
+    payload: Mapping[str, Any],
+    *,
+    return_mode: str,
+    shape: tuple[int, int],
+    timestamps: Sequence[bool],
+    nullable: Sequence[bool],
+    levels: Sequence[float] | None,
+    requested: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Validate conditional missing probabilities and the matching present summaries."""
+    result: dict[str, Any] = {}
+    allowed = np.ones(shape, dtype=bool)
+    if "missing_probabilities" in payload:
+        probabilities = _require_float_array(
+            payload["missing_probabilities"],
+            field="outputs.missing_probabilities",
+            expected_shape=shape,
+            missing_allowed=allowed,
+        )
+        covered = ~np.isnan(probabilities)
+        if (
+            np.any((probabilities < 0) | (probabilities > 1))
+            or np.any(covered & ~np.asarray(nullable, dtype=bool))
+            or (requested is not None and np.any(covered & ~requested))
+        ):
+            raise ValueError(
+                "outputs.missing_probabilities must give probabilities in [0,1] only for requested nullable cells"
+            )
+        result["missing_probabilities"] = probabilities
+    for mode in ("mean", "quantiles"):
+        key = f"present_{mode}"
+        if key not in payload:
+            continue
+        if mode != return_mode or "missing_probabilities" not in result:
+            raise ValueError(f"outputs.{key} needs {mode} and missing_probabilities")
+        if mode == "mean":
+            values = _require_float_array(
+                payload[key],
+                field=f"outputs.{key}",
+                expected_shape=shape,
+                timestamps=timestamps,
+                missing_allowed=allowed,
+            )
+            result[key] = values
+            arrays = [values]
+        else:
+            entries = _require_quantile_forecasts(
+                payload[key],
+                field=f"outputs.{key}",
+                expected_quantiles=levels,
+                expected_horizon_count=shape[0],
+                expected_column_count=shape[1],
+                timestamps=timestamps,
+                missing_allowed=allowed,
+            )
+            result[key] = entries
+            arrays = [entry.values for entry in entries]
+        for array in arrays:
+            if np.any(
+                np.equal(array, array) & np.isnan(result["missing_probabilities"])
+            ):
+                raise ValueError(
+                    f"outputs.{key} requires a missing probability in each answered cell"
+                )
+    return result
+
+
 def _require_quantile_forecasts(
     value: Any,
     *,
@@ -576,6 +695,7 @@ def _require_quantile_forecasts(
     expected_quantiles: Sequence[float] | None = None,
     expected_horizon_count: int | None = None,
     expected_column_count: int | None = None,
+    timestamps: Sequence[bool] = (),
     missing_allowed: np.ndarray | Sequence[bool] | None = None,
 ) -> tuple[QuantileForecast, ...]:
     quantile_entries = _require_sequence(value, field=field)
@@ -602,6 +722,7 @@ def _require_quantile_forecasts(
                     mapping.get("values"),
                     field=f"{field}[{quantile_index}].values",
                     expected_shape=(expected_horizon_count, expected_column_count),
+                    timestamps=timestamps,
                     missing_allowed=missing_allowed,
                 ),
             )
