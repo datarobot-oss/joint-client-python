@@ -68,7 +68,7 @@ SUPPORTED_REQUEST_TYPES: Final[tuple[str, ...]] = (
 )
 
 
-QueryMode: TypeAlias = Literal["forecast", "condition"]
+QueryMode: TypeAlias = Literal["forecast", "condition", "complete"]
 
 
 ConditionKind: TypeAlias = Literal["equality", "interval"]
@@ -126,19 +126,24 @@ StructuredErrorCode: TypeAlias = Literal[
 ]
 
 
-SUPPORTED_QUERY_MODES: Final[tuple[QueryMode, ...]] = ("forecast", "condition")
-
-
-# A completion asks an ordered request for cells of its own history rows; a
-# deployment that answers it advertises this mode beside the ones this SDK
-# sends, and the SDK reads the advertisement without sending the mode.
+# A completion asks an ordered request for cells of its own history rows,
+# which only a deployment that advertises the mode answers.
 COMPLETE_QUERY_MODE: Final = "complete"
 
 
-KNOWN_QUERY_MODES: Final[tuple[str, ...]] = (
-    *SUPPORTED_QUERY_MODES,
+SUPPORTED_QUERY_MODES: Final[tuple[QueryMode, ...]] = (
+    "forecast",
+    "condition",
     COMPLETE_QUERY_MODE,
 )
+
+
+KNOWN_QUERY_MODES: Final[tuple[str, ...]] = SUPPORTED_QUERY_MODES
+
+
+# The query modes of a forecast request, which adds query rows after the
+# history; a completion adds none.
+FORECAST_QUERY_MODES: Final[tuple[QueryMode, ...]] = ("forecast", "condition")
 
 
 SUPPORTED_CONDITION_KINDS: Final[tuple[ConditionKind, ...]] = ("equality", "interval")
@@ -210,8 +215,35 @@ SUPPORTED_COLUMN_ROLES: Final[tuple[ColumnRole, ...]] = (
 )
 
 
-# The generation whose deployments read known future values in query_rows.
+# The generation whose deployments read known future values in query_rows
+# and missing history cells in history_missing_cells.
 KNOWN_FUTURE_VALUE_GENERATION: Final = "jointfm-2"
+
+
+# The expert hint that names what a numeric column holds: a level or a change.
+REPRESENTATION_TRAIT: Final = "representation"
+
+
+ColumnRepresentation: TypeAlias = Literal[
+    "level", "log_level", "simple_return", "log_return", "difference"
+]
+
+
+# The values of ``REPRESENTATION_TRAIT``. A level is read as is; a log level
+# is the logarithm of a level; a simple return is x_t / x_{t-1} - 1; a log
+# return is log(x_t / x_{t-1}); a difference is x_t - x_{t-1}. A column sent
+# without the hint is read as a level.
+COLUMN_REPRESENTATIONS: Final[tuple[ColumnRepresentation, ...]] = (
+    "level",
+    "log_level",
+    "simple_return",
+    "log_return",
+    "difference",
+)
+
+
+# The only modality the representation hint applies to.
+REPRESENTATION_MODALITY: Final = "numeric"
 
 # The roles of columns whose future no request knows: what a forecast
 # predicts, and a covariate known only up to the present. A forecast's

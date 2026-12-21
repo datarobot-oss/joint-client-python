@@ -19,7 +19,9 @@ re-exported here, so ``jointfm_client.contract`` stays the import path.
 """
 
 from jointfm_client.contract.vocabulary import (
+    COLUMN_REPRESENTATIONS,
     COMPLETE_QUERY_MODE,
+    ColumnRepresentation,
     ColumnModality,
     ColumnRole,
     ConditionKind,
@@ -31,6 +33,7 @@ from jointfm_client.contract.vocabulary import (
     DISTRIBUTION_NAME,
     DecodingStrategy,
     FIRST_SUPPORTED_PYTHON_VERSION,
+    FORECAST_QUERY_MODES,
     HEALTH_REQUEST_TYPE,
     IMPORT_NAMESPACE,
     KNOWN_QUERY_MODES,
@@ -40,6 +43,7 @@ from jointfm_client.contract.vocabulary import (
     PACKAGE_VERSION,
     PREDICT_REQUEST_TYPE,
     QueryMode,
+    REPRESENTATION_TRAIT,
     ReturnMode,
     SCHEMA_VERSION,
     STRUCTURED_ERROR_CODES,
@@ -71,11 +75,19 @@ from jointfm_client.contract.request import (
     ForecastRequestMetadata,
     build_forecast_payload,
 )
+from jointfm_client.contract.missing_cells import (
+    HistoryMissingCells,
+    history_missing_cells_from_rows,
+    resolve_history_missing_cells,
+)
+from jointfm_client.contract.representations import apply_representations
 from jointfm_client.contract.health import (
     DataGenerationCapabilities,
     HealthMetadata,
     require_class_probability_support,
+    require_completion_support,
     require_known_future_value_support,
+    require_missing_cell_support,
     require_condition_support,
     require_metadata_trait_support,
     validate_service_metadata,
@@ -90,6 +102,7 @@ from jointfm_client.contract.outputs import (
     IntervalEstimator,
     LogProbScores,
     QuantileForecast,
+    summary_undefined_columns,
 )
 from jointfm_client.contract.probabilities import (
     ClassProbabilities,
@@ -106,10 +119,12 @@ from jointfm_client.contract.response import (
 __all__ = [
     "CLASS_COLUMN_MODALITIES",
     "CLASS_PROBABILITIES_RETURN_MODE",
+    "COLUMN_REPRESENTATIONS",
     "COMPLETE_QUERY_MODE",
     "ClassProbabilities",
     "ClassProbabilityForecastResult",
     "ColumnModality",
+    "ColumnRepresentation",
     "ColumnRole",
     "ColumnSpec",
     "Condition",
@@ -124,6 +139,7 @@ __all__ = [
     "DecodingStrategy",
     "EqualityCondition",
     "FIRST_SUPPORTED_PYTHON_VERSION",
+    "FORECAST_QUERY_MODES",
     "ForecastDiagnostics",
     "ForecastOutputs",
     "ForecastRequest",
@@ -131,6 +147,7 @@ __all__ = [
     "ForecastResponse",
     "HEALTH_REQUEST_TYPE",
     "HealthMetadata",
+    "HistoryMissingCells",
     "IMPORT_NAMESPACE",
     "IntervalCondition",
     "IntervalEstimator",
@@ -146,6 +163,7 @@ __all__ = [
     "QuantileForecast",
     "QuantileForecastResult",
     "QueryMode",
+    "REPRESENTATION_TRAIT",
     "ReturnMode",
     "SCHEMA_VERSION",
     "STRUCTURED_ERROR_CODES",
@@ -164,12 +182,18 @@ __all__ = [
     "TABLE_TIME_INDEX_MODE",
     "TimeIndexMode",
     "TimeValueKind",
+    "apply_representations",
     "build_forecast_payload",
     "condition_kinds",
+    "history_missing_cells_from_rows",
     "require_class_probability_support",
+    "require_completion_support",
     "require_known_future_value_support",
+    "require_missing_cell_support",
     "require_condition_support",
     "require_metadata_trait_support",
     "resolve_conditions",
+    "resolve_history_missing_cells",
+    "summary_undefined_columns",
     "validate_service_metadata",
 ]

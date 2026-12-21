@@ -28,6 +28,10 @@ from jointfm_client.contract.conditions import (
     _covers,
     resolve_conditions,
 )
+from jointfm_client.contract.missing_cells import (
+    HistoryMissingCells,
+    resolve_history_missing_cells,
+)
 from jointfm_client.contract.values import (
     _optional_float,
     _optional_int,
@@ -48,6 +52,7 @@ from jointfm_client.contract.vocabulary import (
     ColumnModality,
     ColumnRole,
     DEFAULT_CALENDAR_ID,
+    FORECAST_QUERY_MODES,
     QueryMode,
     ROLES_WITHOUT_KNOWN_FUTURE,
     ReturnMode,
@@ -319,13 +324,24 @@ class ForecastRequest:
     query_row_ids: Sequence[int] | None = None
     condition: Condition | Sequence[Condition] | None = None
     query_rows: Sequence[Mapping[str, Any]] | None = None
+    history_missing_cells: HistoryMissingCells | None = None
 
     def __post_init__(self) -> None:
-        """Validate payload controls and JSON-facing request arrays."""
+        """Validate payload controls and JSON-facing request arrays.
+
+        ``history_missing_cells`` marks history cells whose value was never
+        recorded (see :mod:`jointfm_client.contract.missing_cells`); every
+        ``None`` in a history column not declared nullable must be marked.
+        """
         if not isinstance(self.metadata, ForecastRequestMetadata):
             raise ValueError("metadata must be a ForecastRequestMetadata")
         if not isinstance(self.schema, DataFrameSchema):
             raise ValueError("schema must be a DataFrameSchema")
+        if self.metadata.query_mode not in FORECAST_QUERY_MODES:
+            raise ValueError(
+                f"a forecast request's query_mode is one of {FORECAST_QUERY_MODES}; "
+                f"got {self.metadata.query_mode!r}, which CompletionRequest builds"
+            )
         if self.query_row_ids is not None:
             raise ValueError("query_row_ids is not supported for forecast requests")
 
@@ -333,6 +349,11 @@ class ForecastRequest:
         for index, history_row in enumerate(history_rows):
             _require_mapping(history_row, field=f"history_rows[{index}]")
         _validate_history_declared_columns(history_rows, self.schema)
+        resolve_history_missing_cells(
+            self.history_missing_cells,
+            columns=self.schema.columns,
+            history_rows=history_rows,
+        )
         _serialize_query_times(
             self.query_times, time_index_mode=self.schema.time_index_mode
         )
@@ -548,6 +569,13 @@ class ForecastRequest:
             ]
         if self.query_rows is not None:
             payload["query_rows"] = _serialize_rows(self.query_rows, field="query_rows")
+        missing_cells = resolve_history_missing_cells(
+            self.history_missing_cells,
+            columns=self.schema.columns,
+            history_rows=self.history_rows,
+        )
+        if missing_cells is not None:
+            payload["history_missing_cells"] = missing_cells
         return payload
 
 
@@ -566,6 +594,7 @@ def build_forecast_payload(
     query_mode: QueryMode = "forecast",
     condition: Condition | Sequence[Condition] | None = None,
     query_rows: Sequence[Mapping[str, Any]] | None = None,
+    history_missing_cells: HistoryMissingCells | None = None,
 ) -> dict[str, Any]:
     """Build a validated JSON-compatible forecast request payload."""
     return ForecastRequest(
@@ -584,6 +613,7 @@ def build_forecast_payload(
         seed=seed,
         condition=condition,
         query_rows=query_rows,
+        history_missing_cells=history_missing_cells,
     ).to_payload()
 
 

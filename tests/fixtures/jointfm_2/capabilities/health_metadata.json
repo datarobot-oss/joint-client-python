@@ -1,0 +1,52 @@
+{
+  "checkpoint_path": "/models/jointfm.pt",
+  "checkpoint_version": "sdk-test",
+  "data_generation": {
+    "max_series": 100,
+    "min_series": 1,
+    "n_input": 2048,
+    "n_output": 288,
+    "t_input": 5.604380561259411,
+    "t_output": 0.7885010266940452
+  },
+  "decoding_strategy": "parallel_dense",
+  "device": "cpu",
+  "generation": "jointfm-2",
+  "head": "mixed",
+  "image_version": "0.3.0",
+  "max_concurrent_requests": 1,
+  "max_request_bytes": 38346752,
+  "max_sample_count": 1000,
+  "model_version": "jointfm-inference:0.3.0+ckpt.sdk-test",
+  "precision": "bf16",
+  "sample_row_draws": 131072,
+  "schema_version": "v6",
+  "status": "ok",
+  "supported_condition_kinds": [
+    "equality",
+    "interval"
+  ],
+  "supported_metadata_traits": [
+    "representation"
+  ],
+  "supported_query_modes": [
+    "forecast",
+    "complete",
+    "condition"
+  ],
+  "supported_return_modes": [
+    "log_prob",
+    "mean",
+    "probabilities",
+    "quantiles",
+    "samples"
+  ],
+  "supported_time_index_modes": [
+    "absolute_datetime",
+    "continuous_float",
+    "ordinal",
+    "unordered"
+  ],
+  "tail_map": "tukey_h_component",
+  "time_index_encoding": "continuous_time"
+}

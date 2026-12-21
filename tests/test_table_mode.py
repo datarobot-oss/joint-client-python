@@ -375,8 +375,8 @@ def test_a_requested_cell_holds_none_unless_it_is_scored() -> None:
         _payload("log_prob", history_rows=scored["history_rows"])
 
 
-def test_a_gap_outside_the_requested_cells_makes_a_column_nullable() -> None:
-    """A missing value the request does not ask for is the column's missing state."""
+def test_a_gap_outside_the_requested_cells_is_a_missing_cell() -> None:
+    """A context gap the request does not ask for is a value that was not recorded."""
     history, query = _frames("mean")
     history.loc[3, "size"] = None
 
@@ -391,8 +391,28 @@ def test_a_gap_outside_the_requested_cells_makes_a_column_nullable() -> None:
     nullable = {
         column["name"]: column.get("nullable", False) for column in payload["columns"]
     }
-    assert nullable == {"size": True, "rooms": False, "price": False}
+    assert nullable == {"size": False, "rooms": False, "price": False}
     assert payload["history_rows"][3]["size"] is None
+    assert payload["history_missing_cells"] == {"size": [3]}
+
+
+def test_a_gap_in_a_nullable_column_is_its_missing_state() -> None:
+    """A column listed nullable reads a gap as an observed state, not a missing cell."""
+    history, query = _frames("mean")
+    history.loc[3, "size"] = None
+
+    payload = build_table_payload_from_dataframe(
+        history,
+        query,
+        model_version="m",
+        requested_cells=_REQUESTED_CELLS,
+        target_columns=["price"],
+        nullable_columns=["size"],
+    )
+
+    assert payload["columns"][0]["nullable"] is True
+    assert payload["history_rows"][3]["size"] is None
+    assert "history_missing_cells" not in payload
 
 
 def _fill_an_unrequested_cell(outputs: dict[str, Any]) -> None:

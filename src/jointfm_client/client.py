@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 import numpy as np
 
 from jointfm_client.adapters import (
+    ColumnMapping,
     build_forecast_payload_from_dataframe,
     dataframe_to_history_rows,
 )
@@ -43,16 +44,21 @@ from jointfm_client.contract import (
     DEFAULT_CALENDAR_ID,
     HEALTH_REQUEST_TYPE,
     SCHEMA_VERSION,
+    ColumnRepresentation,
     ColumnRole,
     ColumnSpec,
     DataFrameSchema,
     HealthMetadata,
+    HistoryMissingCells,
     ReturnMode,
     TimeIndexMode,
     TimeValueKind,
+    apply_representations,
     build_forecast_payload,
     require_class_probability_support,
+    require_completion_support,
     require_known_future_value_support,
+    require_missing_cell_support,
     require_condition_support,
     require_metadata_trait_support,
     validate_service_metadata,
@@ -82,6 +88,11 @@ from jointfm_client.contract import (
     SampleForecastResult,
 )
 from jointfm_client.pool import HealthInstances, InstanceHealth, JointFMInstancePool
+from jointfm_client.completion import (
+    CompletionCells,
+    build_completion_payload,
+    build_completion_payload_from_dataframe,
+)
 from jointfm_client.tables import (
     RequestedCells,
     TableResponse,
@@ -382,9 +393,9 @@ class JointFMClient:
         static_columns: Sequence[str] | None = None,
         column_roles: Mapping[str, ColumnRole] | None = None,
         categorical_columns: Sequence[str] | None = None,
-        categorical_mappings: Mapping[str, Mapping[str | int, int]] | None = None,
+        categorical_mappings: ColumnMapping | None = None,
         ordinal_columns: Sequence[str] | None = None,
-        ordinal_mappings: Mapping[str, Mapping[str | int, int]] | None = None,
+        ordinal_mappings: ColumnMapping | None = None,
         count_columns: Sequence[str] | None = None,
         time_value_columns: Sequence[str] | Mapping[str, TimeValueKind] | None = None,
         nullable_columns: Sequence[str] | None = None,
@@ -392,8 +403,24 @@ class JointFMClient:
         | None = None,
         condition: Condition | Sequence[Condition] | None = None,
         query_rows: Any | None = None,
+        representations: Mapping[str, ColumnRepresentation] | None = None,
+        history_missing_cells: HistoryMissingCells | None = None,
     ) -> ForecastResponse:
         """Build and submit a forecast request from tabular history inputs.
+
+        A gap in the history is a missing history cell, a value that exists
+        but was not recorded, unless its column is listed in
+        ``nullable_columns``, where it is the column's observed missing state.
+        A ``DataFrame`` marks gaps with NaN; row mappings hold ``None`` and
+        name the gaps in ``history_missing_cells`` (column name to history row
+        indices). Only a JointFM 2 deployment reads missing cells, so the SDK
+        refuses them for any other before sending the request.
+
+        ``representations`` maps a numeric column to what it holds: a
+        ``level``, a ``log_level``, a ``simple_return``, a ``log_return``, or
+        a ``difference``. A column without it is read as a level. The SDK
+        sends the hint only to a deployment that advertises the
+        ``representation`` trait.
 
         Passing ``condition`` — one ``EqualityCondition`` or
         ``IntervalCondition``, or a list of them — asks the deployment for the
@@ -443,6 +470,11 @@ class JointFMClient:
         )
         resolved_schema_version = self._resolve_schema_version(schema_version)
         if schema is not None or _is_history_row_sequence(history):
+            if schema is not None and representations is not None:
+                schema = replace(
+                    schema,
+                    columns=apply_representations(schema.columns, representations),
+                )
             payload = self._forecast_payload_from_rows(
                 history,
                 schema=schema,
@@ -463,8 +495,15 @@ class JointFMClient:
                 timezone=timezone,
                 condition=condition,
                 query_rows=query_rows,
+                representations=representations,
+                history_missing_cells=history_missing_cells,
             )
         else:
+            if history_missing_cells is not None:
+                raise ValueError(
+                    "a DataFrame history marks its missing cells with NaN; "
+                    "history_missing_cells applies to row mappings"
+                )
             payload = build_forecast_payload_from_dataframe(
                 history,
                 model_version=resolved_model_version,
@@ -498,10 +537,9 @@ class JointFMClient:
                 bounds=bounds,
                 condition=condition,
                 query_rows=query_rows,
+                representations=representations,
             )
-        hinted_columns = [column for column in payload["columns"] if "traits" in column]
-        if hinted_columns:
-            require_metadata_trait_support(self.health(cache=True), hinted_columns)
+        self._require_payload_support(payload)
         batch_sizes = self._resolve_sample_batch_sizes(payload)
         if batch_sizes is not None:
             return self._forecast_sample_batches(payload, batch_sizes)
@@ -752,15 +790,23 @@ class JointFMClient:
         feature_columns: Sequence[str] | None = None,
         column_roles: Mapping[str, ColumnRole] | None = None,
         categorical_columns: Sequence[str] | None = None,
-        categorical_mappings: Mapping[str, Mapping[str | int, int]] | None = None,
+        categorical_mappings: ColumnMapping | None = None,
         ordinal_columns: Sequence[str] | None = None,
-        ordinal_mappings: Mapping[str, Mapping[str | int, int]] | None = None,
+        ordinal_mappings: ColumnMapping | None = None,
         count_columns: Sequence[str] | None = None,
         nullable_columns: Sequence[str] | None = None,
         bounds: Mapping[str, tuple[float | int | None, float | int | None]]
         | None = None,
+        representations: Mapping[str, ColumnRepresentation] | None = None,
+        history_missing_cells: HistoryMissingCells | None = None,
     ) -> TableResponse:
         """Predict cells of a table from its context rows and query rows.
+
+        A gap in a context row that the request does not ask for is a missing
+        cell unless its column is nullable, as in :meth:`forecast`: a
+        ``DataFrame`` marks it with NaN, row mappings with ``None`` and an
+        entry in ``history_missing_cells``. ``representations`` sets the
+        representation hint of numeric columns, as in :meth:`forecast`.
 
         ``history`` holds the table's context rows and ``query_rows`` its query
         rows, both as pandas ``DataFrame`` objects or as sequences of row
@@ -799,7 +845,7 @@ class JointFMClient:
                 raise ValueError("columns is required for row-sequence tables")
             payload = build_table_payload(
                 model_version=resolved_model_version,
-                columns=columns,
+                columns=apply_representations(columns, representations),
                 history_rows=cast(Sequence[Mapping[str, Any]], history),
                 query_rows=cast(Sequence[Mapping[str, Any]], query_rows),
                 requested_cells=requested_cells,
@@ -808,8 +854,14 @@ class JointFMClient:
                 quantiles=quantiles,
                 seed=seed,
                 schema_version=resolved_schema_version,
+                history_missing_cells=history_missing_cells,
             )
         else:
+            if history_missing_cells is not None:
+                raise ValueError(
+                    "a DataFrame history marks its missing cells with NaN; "
+                    "history_missing_cells applies to row mappings"
+                )
             payload = build_table_payload_from_dataframe(
                 history,
                 query_rows,
@@ -831,10 +883,133 @@ class JointFMClient:
                 count_columns=count_columns,
                 nullable_columns=nullable_columns,
                 bounds=bounds,
+                representations=representations,
             )
-        hinted_columns = [column for column in payload["columns"] if "traits" in column]
-        if hinted_columns:
-            require_metadata_trait_support(self.health(cache=True), hinted_columns)
+        self._require_payload_support(payload)
+        return _table_response_from_payload(self._post_predict_json(payload), payload)
+
+    def complete_history(
+        self,
+        history: Any,
+        *,
+        requested_cells: CompletionCells,
+        time_index_mode: TimeIndexMode = "ordinal",
+        time_column: str | None = None,
+        columns: Sequence[ColumnSpec] | None = None,
+        return_mode: ReturnMode = "mean",
+        model_version: str | None = None,
+        n_samples: int | None = None,
+        quantiles: Sequence[float | int] | None = None,
+        seed: int | None = None,
+        schema_version: str | None = None,
+        use_local_normalized_time: bool = False,
+        calendar_id: str = DEFAULT_CALENDAR_ID,
+        timezone: str | None = None,
+        target_columns: Sequence[str] | None = None,
+        feature_columns: Sequence[str] | None = None,
+        known_dynamic_columns: Sequence[str] | None = None,
+        past_dynamic_columns: Sequence[str] | None = None,
+        static_columns: Sequence[str] | None = None,
+        column_roles: Mapping[str, ColumnRole] | None = None,
+        categorical_columns: Sequence[str] | None = None,
+        categorical_mappings: ColumnMapping | None = None,
+        ordinal_columns: Sequence[str] | None = None,
+        ordinal_mappings: ColumnMapping | None = None,
+        count_columns: Sequence[str] | None = None,
+        time_value_columns: Sequence[str] | Mapping[str, TimeValueKind] | None = None,
+        nullable_columns: Sequence[str] | None = None,
+        bounds: Mapping[str, tuple[float | int | None, float | int | None]]
+        | None = None,
+        representations: Mapping[str, ColumnRepresentation] | None = None,
+        history_missing_cells: HistoryMissingCells | None = None,
+    ) -> TableResponse:
+        """Complete cells inside an ordered history: a historical completion.
+
+        ``history`` is an ordered history, a pandas ``DataFrame`` or a
+        sequence of row mappings, which needs ``columns``.
+        ``requested_cells`` maps a column name to the row positions of the
+        cells to complete, such as ``{"temperature": [3, 4]}``; each such cell
+        is left missing, except under ``return_mode="log_prob"``, which scores
+        the value it holds. The model reads every other observed cell, before
+        and after each requested one. Any other gap is a missing cell or a
+        nullable column's missing state, as in :meth:`forecast`.
+
+        The answer has a table's layout (:class:`TableResponse`): ``rows``
+        names the history rows that carry a requested cell, and every cell
+        not asked for is NaN. The deployment's advertised query modes are
+        checked first, so a deployment that does not complete histories, such
+        as every JointFM 1 deployment, is refused here rather than after a
+        round trip. Samples are not split across requests: ``n_samples``
+        stays within the advertised ``max_sample_count``.
+        """
+        self._require_predict_url("complete_history")
+        require_completion_support(self.health(cache=True))
+        if return_mode == CLASS_PROBABILITIES_RETURN_MODE:
+            require_class_probability_support(self.health(cache=True))
+        resolved_model_version = self._resolve_model_version(
+            model_version=model_version,
+        )
+        resolved_schema_version = self._resolve_schema_version(schema_version)
+        if _is_history_row_sequence(history):
+            if columns is None:
+                raise ValueError("columns is required for row-sequence completions")
+            payload = build_completion_payload(
+                model_version=resolved_model_version,
+                schema=DataFrameSchema(
+                    columns=apply_representations(columns, representations),
+                    time_index_mode=time_index_mode,
+                    time_column=time_column,
+                    use_local_normalized_time=use_local_normalized_time,
+                    calendar_id=calendar_id,
+                    timezone=timezone,
+                ),
+                history_rows=cast(Sequence[Mapping[str, Any]], history),
+                requested_cells=requested_cells,
+                return_mode=return_mode,
+                history_missing_cells=history_missing_cells,
+                n_samples=n_samples,
+                quantiles=quantiles,
+                seed=seed,
+                schema_version=resolved_schema_version,
+            )
+        else:
+            if history_missing_cells is not None:
+                raise ValueError(
+                    "a DataFrame history marks its missing cells with NaN; "
+                    "history_missing_cells applies to row mappings"
+                )
+            payload = build_completion_payload_from_dataframe(
+                history,
+                model_version=resolved_model_version,
+                requested_cells=requested_cells,
+                time_index_mode=time_index_mode,
+                time_column=time_column,
+                columns=columns,
+                return_mode=return_mode,
+                n_samples=n_samples,
+                quantiles=quantiles,
+                seed=seed,
+                schema_version=resolved_schema_version,
+                use_local_normalized_time=use_local_normalized_time,
+                calendar_id=calendar_id,
+                timezone=timezone,
+                target_columns=target_columns,
+                feature_columns=feature_columns,
+                known_dynamic_columns=known_dynamic_columns,
+                past_dynamic_columns=past_dynamic_columns,
+                static_columns=static_columns,
+                column_roles=column_roles,
+                categorical_columns=categorical_columns,
+                categorical_mappings=categorical_mappings,
+                ordinal_columns=ordinal_columns,
+                ordinal_mappings=ordinal_mappings,
+                count_columns=count_columns,
+                time_value_columns=time_value_columns,
+                nullable_columns=nullable_columns,
+                bounds=bounds,
+                representations=representations,
+            )
+        self._require_payload_support(payload)
         return _table_response_from_payload(self._post_predict_json(payload), payload)
 
     def feature_importance(
@@ -1009,6 +1184,8 @@ class JointFMClient:
         timezone: str | None,
         condition: Condition | Sequence[Condition] | None = None,
         query_rows: Any | None = None,
+        representations: Mapping[str, ColumnRepresentation] | None = None,
+        history_missing_cells: HistoryMissingCells | None = None,
     ) -> dict[str, Any]:
         if schema is None:
             if columns is None:
@@ -1016,7 +1193,7 @@ class JointFMClient:
                     "columns or schema is required for row-sequence forecasts"
                 )
             schema = DataFrameSchema(
-                columns=columns,
+                columns=apply_representations(columns, representations),
                 time_index_mode=time_index_mode,
                 time_column=time_column,
                 time_scale_seconds=time_scale_seconds,
@@ -1038,7 +1215,20 @@ class JointFMClient:
             query_mode="forecast" if condition is None else "condition",
             condition=condition,
             query_rows=query_rows,
+            history_missing_cells=history_missing_cells,
         )
+
+    def _require_payload_support(self, payload: Mapping[str, Any]) -> None:
+        """Refuse a built payload whose hints or missing cells the deployment does not read.
+
+        Both checks read the cached health metadata, so a JointFM 1
+        deployment is refused here rather than after a round trip.
+        """
+        hinted_columns = [column for column in payload["columns"] if "traits" in column]
+        if hinted_columns:
+            require_metadata_trait_support(self.health(cache=True), hinted_columns)
+        if "history_missing_cells" in payload:
+            require_missing_cell_support(self.health(cache=True))
 
     def _resolve_sample_batch_sizes(
         self, payload: Mapping[str, Any]

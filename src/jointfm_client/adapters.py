@@ -26,13 +26,16 @@ from jointfm_client.contract import (
     DEFAULT_CALENDAR_ID,
     Condition,
     ColumnModality,
+    ColumnRepresentation,
     ColumnRole,
     ColumnSpec,
     DataFrameSchema,
     ReturnMode,
     TimeIndexMode,
     TimeValueKind,
+    apply_representations,
     build_forecast_payload,
+    history_missing_cells_from_rows,
 )
 from jointfm_client.contract.request import (
     _serialize_absolute_datetime,
@@ -40,7 +43,12 @@ from jointfm_client.contract.request import (
 )
 
 ColumnBounds: TypeAlias = Mapping[str, tuple[float | int | None, float | int | None]]
-ColumnMapping: TypeAlias = Mapping[str, Mapping[str | int, int]]
+# A union, because Mapping is invariant in its key type: a caller's dict[str, int]
+# is not a Mapping[str | int, int].
+LabelMapping: TypeAlias = (
+    Mapping[str, int] | Mapping[int, int] | Mapping[str | int, int]
+)
+ColumnMapping: TypeAlias = Mapping[str, LabelMapping]
 
 
 def infer_column_specs_from_dataframe(
@@ -62,7 +70,12 @@ def infer_column_specs_from_dataframe(
     nullable_columns: Sequence[str] | None = None,
     bounds: ColumnBounds | None = None,
 ) -> tuple[ColumnSpec, ...]:
-    """Infer ordered ``ColumnSpec`` objects from a pandas ``DataFrame``."""
+    """Infer ordered ``ColumnSpec`` objects from a pandas ``DataFrame``.
+
+    A column is nullable only when ``nullable_columns`` lists it: a gap in any
+    other column is a value that was not recorded, which a request marks in
+    ``history_missing_cells`` instead.
+    """
     pandas_module = _require_pandas()
     if not isinstance(frame, pandas_module.DataFrame):
         raise ValueError("frame must be a pandas DataFrame")
@@ -152,14 +165,16 @@ def infer_column_specs_from_dataframe(
                 name=column_name,
                 modality=modality,
                 role=role_by_column.get(column_name, "feature"),
-                nullable=column_name in nullable_set or bool(series.isna().any()),
+                nullable=column_name in nullable_set,
                 vocabulary_size=len(mapping)
                 if modality == "categorical" and mapping is not None
                 else None,
                 level_count=len(mapping)
                 if modality == "ordinal" and mapping is not None
                 else None,
-                mapping=mapping,
+                mapping=None
+                if mapping is None
+                else {label: code for label, code in mapping.items()},
                 lower_bound=lower_bound,
                 upper_bound=upper_bound,
                 time_value_kind=time_value_kind,
@@ -311,8 +326,16 @@ def build_forecast_payload_from_dataframe(
     bounds: ColumnBounds | None = None,
     condition: Condition | Sequence[Condition] | None = None,
     query_rows: Any | None = None,
+    representations: Mapping[str, ColumnRepresentation] | None = None,
 ) -> dict[str, Any]:
     """Build a validated forecast payload from a pandas ``DataFrame``.
+
+    A missing value in ``frame`` is the observed missing state of a column
+    ``nullable_columns`` lists, and a missing history cell
+    (``history_missing_cells``) of any other column, a value that exists but
+    was not recorded. ``representations`` sets the representation hint of
+    numeric columns
+    (:func:`jointfm_client.contract.representations.apply_representations`).
 
     Passing ``condition`` — one condition or a list of them — makes this a
     conditioning request: the payload then carries ``query_mode='condition'``
@@ -347,7 +370,7 @@ def build_forecast_payload_from_dataframe(
         else _require_column_specs(columns)
     )
     schema = DataFrameSchema(
-        columns=column_specs,
+        columns=apply_representations(column_specs, representations),
         time_index_mode=time_index_mode,
         time_column=time_column,
         time_scale_seconds=time_scale_seconds,
@@ -355,7 +378,7 @@ def build_forecast_payload_from_dataframe(
         calendar_id=calendar_id,
         timezone=timezone,
     )
-    history_rows = dataframe_to_history_rows(frame, schema)
+    history_rows = dataframe_to_history_rows(frame, schema, unknown_allowed=True)
     query_row_payloads = (
         None
         if query_rows is None
@@ -382,6 +405,9 @@ def build_forecast_payload_from_dataframe(
         query_mode="forecast" if condition is None else "condition",
         condition=condition,
         query_rows=query_row_payloads,
+        history_missing_cells=history_missing_cells_from_rows(
+            history_rows, columns=schema.columns
+        ),
     )
 
 
@@ -713,7 +739,7 @@ def _column_value_to_json(
 def _encode_mapped_value(
     value: Any,
     *,
-    mapping: Mapping[str | int, int],
+    mapping: LabelMapping,
     field: str,
 ) -> int:
     """Encode one categorical or ordinal value through a declared mapping."""
@@ -835,7 +861,7 @@ def _mapping_for_column(
     modality: ColumnModality,
     categorical_mappings: ColumnMapping | None,
     ordinal_mappings: ColumnMapping | None,
-) -> Mapping[str | int, int] | None:
+) -> LabelMapping | None:
     """Return explicit or inferred categorical/ordinal mapping metadata."""
     if modality == "categorical":
         if categorical_mappings is not None and column_name in categorical_mappings:

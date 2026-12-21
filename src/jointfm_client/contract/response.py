@@ -38,6 +38,7 @@ from jointfm_client.contract.outputs import (
     ForecastOutputs,
     LogProbScores,
     QuantileForecast,
+    summary_undefined_columns,
 )
 from jointfm_client.contract.probabilities import (
     ClassProbabilities,
@@ -64,10 +65,10 @@ from jointfm_client.contract.values import (
 )
 from jointfm_client.contract.vocabulary import (
     CLASS_PROBABILITIES_RETURN_MODE,
+    FORECAST_QUERY_MODES,
     QueryMode,
     ReturnMode,
     SCHEMA_VERSION,
-    SUPPORTED_QUERY_MODES,
     SUPPORTED_RETURN_MODES,
 )
 
@@ -159,7 +160,7 @@ class ForecastResponse:
         query_mode = _require_member(
             payload.get("query_mode"),
             field="query_mode",
-            supported_values=SUPPORTED_QUERY_MODES,
+            supported_values=FORECAST_QUERY_MODES,
         )
         if (
             expectations.query_mode is not None
@@ -195,6 +196,7 @@ class ForecastResponse:
             nullable_columns=expectations.nullable_columns,
             class_mappings=expectations.class_mappings,
             known_cells=expectations.known_cells,
+            summary_undefined_columns=expectations.summary_undefined_columns,
         )
         diagnostics = ForecastDiagnostics.from_payload(
             _require_mapping(payload.get("diagnostics"), field="diagnostics")
@@ -552,6 +554,7 @@ class _ForecastResponseExpectations:
     nullable_columns: frozenset[str] = frozenset()
     class_mappings: Mapping[str, Mapping[Any, int]] | None = None
     known_cells: np.ndarray | None = None
+    summary_undefined_columns: frozenset[str] = frozenset()
 
 
 def _forecast_response_expectations(
@@ -599,7 +602,7 @@ def _forecast_response_expectations(
         else _require_member(
             query_mode_value,
             field="request_payload.query_mode",
-            supported_values=SUPPORTED_QUERY_MODES,
+            supported_values=FORECAST_QUERY_MODES,
         ),
         return_mode=None
         if return_mode_value is None
@@ -622,6 +625,9 @@ def _forecast_response_expectations(
         nullable_columns=_nullable_column_names(request_payload),
         class_mappings=_class_mappings(request_payload),
         known_cells=_known_future_cells(request_payload),
+        summary_undefined_columns=summary_undefined_columns(
+            _request_columns(request_payload), str(return_mode_value)
+        ),
     )
 
 
@@ -696,6 +702,19 @@ def _class_mappings(
                 _require_mapping(mapping["mapping"], field=f"{field}.mapping")
             )
     return mappings
+
+
+def _request_columns(request_payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return the request's column descriptors, none when it names no columns."""
+    columns_value = request_payload.get("columns")
+    if columns_value is None:
+        return []
+    return [
+        _require_mapping(column, field=f"request_payload.columns[{index}]")
+        for index, column in enumerate(
+            _require_sequence(columns_value, field="request_payload.columns")
+        )
+    ]
 
 
 def _nullable_column_names(request_payload: Mapping[str, Any]) -> frozenset[str]:

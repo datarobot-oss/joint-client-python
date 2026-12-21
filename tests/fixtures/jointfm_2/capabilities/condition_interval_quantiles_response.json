@@ -1,0 +1,90 @@
+{
+  "checkpoint_version": "sdk-test",
+  "diagnostics": {
+    "condition_draws": 64,
+    "history_rows": 24,
+    "horizon_count": 3,
+    "interval_estimator": null,
+    "seed": 7
+  },
+  "errors": [],
+  "head": "mixed",
+  "image_version": "0.3.0",
+  "model_version": "jointfm-inference:0.3.0+ckpt.sdk-test",
+  "outputs": {
+    "log_prob": null,
+    "mean": null,
+    "probabilities": null,
+    "quantiles": [
+      {
+        "quantile": 0.1,
+        "values": [
+          [
+            6.277531,
+            41.04083
+          ],
+          [
+            6.2819505,
+            40.95842
+          ],
+          [
+            6.29863,
+            38.93878
+          ]
+        ]
+      },
+      {
+        "quantile": 0.5,
+        "values": [
+          [
+            7.2203794,
+            43.117798
+          ],
+          [
+            7.2218447,
+            43.85067
+          ],
+          [
+            7.3713255,
+            43.269302
+          ]
+        ]
+      },
+      {
+        "quantile": 0.9,
+        "values": [
+          [
+            7.8071733,
+            45.526474
+          ],
+          [
+            7.8317475,
+            45.421852
+          ],
+          [
+            7.868231,
+            46.548782
+          ]
+        ]
+      }
+    ],
+    "query_times": [
+      24.0,
+      25.0,
+      26.0
+    ],
+    "requested_columns": [
+      "temperature",
+      "load"
+    ],
+    "rows": null,
+    "samples": null
+  },
+  "plausibility": {
+    "equality_log_density": null,
+    "region_log_probability": -34.396209716796875
+  },
+  "query_mode": "condition",
+  "return_mode": "quantiles",
+  "schema_version": "v6"
+}

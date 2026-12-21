@@ -67,6 +67,7 @@ dev = [
     "nbstripout",
     "pandas>=3.0.2",
     "jsonschema>=4.26.0",
+    "nbclient>=0.11.0",
 ]
 
 [tool.uv]

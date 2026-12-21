@@ -42,7 +42,7 @@ A deployment answers tables when its health metadata lists
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final, Self, TypeAlias
 
 import numpy as np
@@ -60,9 +60,11 @@ from jointfm_client.adapters import (
 from jointfm_client.configuration import DEFAULT_FORECAST_SCHEMA_VERSION
 from jointfm_client.contract import (
     CLASS_PROBABILITIES_RETURN_MODE,
+    COMPLETE_QUERY_MODE,
     SCHEMA_VERSION,
     SUPPORTED_RETURN_MODES,
     TABLE_TIME_INDEX_MODE,
+    ColumnRepresentation,
     ColumnRole,
     ColumnSpec,
     ForecastDiagnostics,
@@ -73,6 +75,12 @@ from jointfm_client.contract import (
     ReturnMode,
     StructuredError,
 )
+from jointfm_client.contract.missing_cells import (
+    HistoryMissingCells,
+    history_missing_cells_from_rows,
+    resolve_history_missing_cells,
+)
+from jointfm_client.contract.representations import apply_representations
 from jointfm_client.contract.frames import (
     _label_column,
     _require_pandas_module,
@@ -81,6 +89,7 @@ from jointfm_client.contract.outputs import (
     _require_float_array,
     _require_none,
     _require_quantile_forecasts,
+    summary_undefined_columns,
 )
 from jointfm_client.contract.probabilities import (
     ClassProbabilities,
@@ -116,6 +125,9 @@ from jointfm_client.exceptions import (
 # The request's two row lists, in the order the deployment stacks them.
 TABLE_ROW_LISTS: Final[tuple[str, ...]] = ("history_rows", "query_rows")
 
+# A completion adds no rows, so it requests and answers history rows alone.
+COMPLETION_ROW_LISTS: Final[tuple[str, ...]] = ("history_rows",)
+
 RequestedCells: TypeAlias = Mapping[str, Mapping[str, Sequence[int]]]
 
 
@@ -142,21 +154,25 @@ def _requested_cell_masks(
 ) -> dict[str, np.ndarray]:
     """Parse ``requested_cells`` into one boolean ``(row, column)`` mask per row list.
 
+    ``row_counts`` names the request's row lists and their lengths: a table
+    has ``history_rows`` and ``query_rows``, a completion ``history_rows``
+    alone.
+
     Raises:
         ValueError: for a key that is not a row list, an undeclared column, an
             empty or duplicated index list, an index outside its row list, a
             request of no cell at all, or a query row that requests no cell.
     """
     parts = _require_mapping(requested_cells, field="requested_cells")
-    unknown = sorted(set(map(str, parts)) - set(TABLE_ROW_LISTS))
+    unknown = sorted(set(map(str, parts)) - set(row_counts))
     if unknown:
         raise ValueError(
             f"requested_cells holds {unknown}; its keys are row lists among "
-            f"{list(TABLE_ROW_LISTS)}"
+            f"{list(row_counts)}"
         )
     masks = {
-        part: np.zeros((row_counts[part], len(column_names)), dtype=bool)
-        for part in TABLE_ROW_LISTS
+        part: np.zeros((count, len(column_names)), dtype=bool)
+        for part, count in row_counts.items()
     }
     for part, raw_cells in parts.items():
         field = f"requested_cells.{part}"
@@ -178,6 +194,8 @@ def _requested_cell_masks(
             masks[part][list(indices), column_names.index(column)] = True
     if not any(mask.any() for mask in masks.values()):
         raise ValueError("requested_cells requests no cell")
+    if "query_rows" not in masks:
+        return masks
     silent_rows = np.flatnonzero(~masks["query_rows"].any(axis=1))
     if silent_rows.size:
         raise ValueError(
@@ -232,9 +250,13 @@ class TableRequest:
     n_samples: int | None = None
     quantiles: Sequence[float | int] | None = None
     seed: int | None = None
+    history_missing_cells: HistoryMissingCells | None = None
 
     def __post_init__(self) -> None:
         """Validate the rows, the requested cells, and the sampling controls.
+
+        ``history_missing_cells`` marks context cells whose value was never
+        recorded (see :mod:`jointfm_client.contract.missing_cells`).
 
         The deployment refuses all of this too, before any model work; the
         point of repeating it is that a caller learns which row or cell is
@@ -287,6 +309,12 @@ class TableRequest:
             _require_class_column(
                 self.columns, [names[index] for index in np.flatnonzero(requested)]
             )
+        resolve_history_missing_cells(
+            self.history_missing_cells,
+            columns=self.columns,
+            history_rows=rows["history_rows"],
+            requested=masks["history_rows"],
+        )
 
     def to_payload(self) -> dict[str, Any]:
         """Return a JSON-compatible table request without mutating inputs.
@@ -319,6 +347,14 @@ class TableRequest:
             for part, mask in masks.items()
             if mask.any()
         }
+        missing_cells = resolve_history_missing_cells(
+            self.history_missing_cells,
+            columns=self.columns,
+            history_rows=self.history_rows,
+            requested=masks["history_rows"],
+        )
+        if missing_cells is not None:
+            payload["history_missing_cells"] = missing_cells
         if self.n_samples is not None:
             payload["n_samples"] = self.n_samples
         if self.quantiles is not None:
@@ -340,6 +376,7 @@ def build_table_payload(
     quantiles: Sequence[float | int] | None = None,
     seed: int | None = None,
     schema_version: str = SCHEMA_VERSION,
+    history_missing_cells: HistoryMissingCells | None = None,
 ) -> dict[str, Any]:
     """Build a validated JSON-compatible table request payload."""
     return TableRequest(
@@ -355,6 +392,7 @@ def build_table_payload(
         n_samples=n_samples,
         quantiles=quantiles,
         seed=seed,
+        history_missing_cells=history_missing_cells,
     ).to_payload()
 
 
@@ -380,6 +418,7 @@ def build_table_payload_from_dataframe(
     count_columns: Sequence[str] | None = None,
     nullable_columns: Sequence[str] | None = None,
     bounds: ColumnBounds | None = None,
+    representations: Mapping[str, ColumnRepresentation] | None = None,
 ) -> dict[str, Any]:
     """Build a validated table payload from two pandas ``DataFrame`` objects.
 
@@ -387,10 +426,15 @@ def build_table_payload_from_dataframe(
     ``requested_cells`` indexes each by row position, not by index label.
     Without ``columns`` the column descriptors are inferred from both frames
     together, so a categorical mapping covers every label either holds, and a
-    column is nullable only when listed in ``nullable_columns`` or missing a
-    value in a cell the request does not ask for. A requested cell is sent as
-    ``None`` when the frame leaves it missing; outside
+    column is nullable only when listed in ``nullable_columns``. A requested
+    cell is sent as ``None`` when the frame leaves it missing; outside
     ``return_mode="log_prob"`` a requested cell that holds a value is refused.
+    Any other missing context cell is sent as ``None``: the observed missing
+    state of a nullable column, and a missing cell
+    (``history_missing_cells``) of any other column. A missing query-row cell
+    that is not requested is refused unless its column is nullable.
+    ``representations`` sets the representation hint of numeric columns
+    (:func:`jointfm_client.contract.representations.apply_representations`).
     """
     pandas_module = _require_pandas()
     for field, frame in (("history", history), ("query_rows", query_rows)):
@@ -403,7 +447,7 @@ def build_table_payload_from_dataframe(
         combined = pandas_module.concat(
             [history, query_rows], ignore_index=True
         ).infer_objects()
-        inferred = infer_column_specs_from_dataframe(
+        column_specs = infer_column_specs_from_dataframe(
             combined,
             target_columns=target_columns,
             feature_columns=feature_columns,
@@ -416,37 +460,25 @@ def build_table_payload_from_dataframe(
             nullable_columns=nullable_columns,
             bounds=bounds,
         )
-        names = [column.name for column in inferred]
-        masks = _requested_cell_masks(
-            requested_cells, column_names=names, row_counts=row_counts
-        )
-        # A requested cell is missing because the model predicts it, which
-        # says nothing about whether the column can hold a missing value.
-        unrequested_gaps = combined.loc[:, names].isna().to_numpy() & ~np.concatenate(
-            [masks[part] for part in TABLE_ROW_LISTS]
-        )
-        listed = set(nullable_columns or ())
-        column_specs = tuple(
-            replace(
-                column,
-                nullable=column.name in listed
-                or bool(unrequested_gaps[:, column_index].any()),
-            )
-            for column_index, column in enumerate(inferred)
-        )
     else:
         column_specs = _require_table_columns(columns)
-        masks = _requested_cell_masks(
-            requested_cells,
-            column_names=[column.name for column in column_specs],
-            row_counts=row_counts,
-        )
+    column_specs = apply_representations(column_specs, representations)
+    masks = _requested_cell_masks(
+        requested_cells,
+        column_names=[column.name for column in column_specs],
+        row_counts=row_counts,
+    )
+    history_rows = _table_rows_from_dataframe(
+        history,
+        column_specs,
+        masks["history_rows"],
+        field="history_rows",
+        missing_allowed=True,
+    )
     return build_table_payload(
         model_version=model_version,
         columns=column_specs,
-        history_rows=_table_rows_from_dataframe(
-            history, column_specs, masks["history_rows"], field="history_rows"
-        ),
+        history_rows=history_rows,
         query_rows=_table_rows_from_dataframe(
             query_rows, column_specs, masks["query_rows"], field="query_rows"
         ),
@@ -456,6 +488,9 @@ def build_table_payload_from_dataframe(
         quantiles=quantiles,
         seed=seed,
         schema_version=schema_version,
+        history_missing_cells=history_missing_cells_from_rows(
+            history_rows, columns=column_specs, requested=masks["history_rows"]
+        ),
     )
 
 
@@ -465,11 +500,15 @@ def _table_rows_from_dataframe(
     requested: np.ndarray,
     *,
     field: str,
+    missing_allowed: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert one frame into row payloads, sending a missing requested cell as ``None``.
 
     Every other cell goes through the forecast adapter's column encoding, so a
     categorical label or a timestamp is spelled as in a forecast request.
+    With ``missing_allowed`` a missing cell of any column is sent as ``None``,
+    for the caller to mark as a missing history cell; otherwise only a
+    nullable column's is.
     """
     pandas_module = _require_pandas()
     numpy_module = _require_numpy()
@@ -500,6 +539,7 @@ def _table_rows_from_dataframe(
                 field=f"{field}[{row_index}].{column.name}",
                 pandas_module=pandas_module,
                 numpy_module=numpy_module,
+                missing_allowed=missing_allowed,
             )
         rows.append(row)
     return rows
@@ -526,16 +566,23 @@ class TableRows:
         )
 
     @classmethod
-    def from_payload(cls, payload: Mapping[str, Any]) -> Self:
-        """Parse one ``outputs.rows`` object, which names both row lists."""
+    def from_payload(
+        cls,
+        payload: Mapping[str, Any],
+        *,
+        row_lists: Sequence[str] = TABLE_ROW_LISTS,
+    ) -> Self:
+        """Parse one ``outputs.rows`` object, which names the request's row lists.
+
+        A table names both row lists, a completion ``history_rows`` alone.
+        """
         keys = set(map(str, payload))
-        if keys != set(TABLE_ROW_LISTS):
+        if keys != set(row_lists):
             raise ValueError(
-                f"outputs.rows must name exactly {list(TABLE_ROW_LISTS)}; "
-                f"got {sorted(keys)}"
+                f"outputs.rows must name exactly {list(row_lists)}; got {sorted(keys)}"
             )
-        parsed: dict[str, tuple[int, ...]] = {}
-        for part in TABLE_ROW_LISTS:
+        parsed: dict[str, tuple[int, ...]] = {"history_rows": (), "query_rows": ()}
+        for part in row_lists:
             field = f"outputs.rows.{part}"
             indices = _require_sequence(payload[part], field=field, allow_empty=True)
             for index in indices:
@@ -546,14 +593,17 @@ class TableRows:
 
     @classmethod
     def from_masks(cls, masks: Mapping[str, np.ndarray]) -> Self:
-        """Return the rows of per-row-list requested-cell masks that request a cell."""
+        """Return the rows of per-row-list requested-cell masks that request a cell.
+
+        A completion's masks hold ``history_rows`` alone.
+        """
+        rows = {
+            part: tuple(int(row) for row in np.flatnonzero(mask.any(axis=1)))
+            for part, mask in masks.items()
+        }
         return cls(
-            history_rows=tuple(
-                int(row) for row in np.flatnonzero(masks["history_rows"].any(axis=1))
-            ),
-            query_rows=tuple(
-                int(row) for row in np.flatnonzero(masks["query_rows"].any(axis=1))
-            ),
+            history_rows=rows["history_rows"],
+            query_rows=rows["query_rows"] if "query_rows" in rows else (),
         )
 
 
@@ -563,11 +613,14 @@ class _TableExpectations:
 
     schema_version: str
     model_version: str
+    query_mode: str
+    row_lists: tuple[str, ...]
     return_mode: ReturnMode
     rows: TableRows
     requested_columns: tuple[str, ...]
     requested_cells: np.ndarray
     nullable: tuple[bool, ...]
+    summary_undefined: tuple[bool, ...]
     class_columns: _ClassColumns
     history_row_count: int
     n_samples: int | None
@@ -575,7 +628,7 @@ class _TableExpectations:
 
 
 def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectations:
-    """Read the answer layout a table request payload fixes."""
+    """Read the answer layout a table or completion request payload fixes."""
     columns = [
         _require_mapping(column, field=f"request_payload.columns[{index}]")
         for index, column in enumerate(
@@ -588,13 +641,19 @@ def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectation
         _require_string(column.get("name"), field="request_payload.columns.name")
         for column in columns
     ]
+    query_mode = _require_string(
+        request_payload.get("query_mode"), field="request_payload.query_mode"
+    )
+    row_lists = (
+        COMPLETION_ROW_LISTS if query_mode == COMPLETE_QUERY_MODE else TABLE_ROW_LISTS
+    )
     row_counts = {
         part: len(
             _require_sequence(
                 request_payload.get(part), field=f"request_payload.{part}"
             )
         )
-        for part in TABLE_ROW_LISTS
+        for part in row_lists
     }
     masks = _requested_cell_masks(
         _require_mapping(
@@ -604,10 +663,13 @@ def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectation
         column_names=names,
         row_counts=row_counts,
     )
-    stacked = np.concatenate([masks[part] for part in TABLE_ROW_LISTS])
+    stacked = np.concatenate([masks[part] for part in row_lists])
     answer_columns = [int(index) for index in np.flatnonzero(stacked.any(axis=0))]
     cells = stacked[stacked.any(axis=1)][:, answer_columns]
     cells.flags.writeable = False
+    undefined = summary_undefined_columns(
+        columns, str(request_payload.get("return_mode"))
+    )
     quantiles = request_payload.get("quantiles")
     return _TableExpectations(
         schema_version=_require_string(
@@ -618,6 +680,8 @@ def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectation
             request_payload.get("model_version"),
             field="request_payload.model_version",
         ),
+        query_mode=query_mode,
+        row_lists=row_lists,
         return_mode=_require_member(
             request_payload.get("return_mode"),
             field="request_payload.return_mode",
@@ -629,6 +693,7 @@ def _table_expectations(request_payload: Mapping[str, Any]) -> _TableExpectation
         nullable=tuple(
             columns[index].get("nullable") is True for index in answer_columns
         ),
+        summary_undefined=tuple(names[index] in undefined for index in answer_columns),
         class_columns=_ClassColumns.from_request(
             request_payload, [names[index] for index in answer_columns]
         ),
@@ -650,8 +715,9 @@ def _check_table_cells(
     """Require values in the requested cells and NaN everywhere else.
 
     ``array`` ends in ``(row, column)`` axes; a requested cell may be NaN only
-    in a column the request declares nullable, where ``null`` is a draw of the
-    missing state.
+    in a column ``nullable`` marks: a column the request declares nullable,
+    where ``null`` is a draw of the missing state, or, in a mean or quantile,
+    a column that defines no such summary.
     """
     answered = ~np.isnan(array)
     stray = answered & ~requested
@@ -665,7 +731,8 @@ def _check_table_cells(
         index = "".join(f"[{int(i)}]" for i in np.argwhere(unanswered)[0])
         raise ValueError(
             f"{field}{index} is null in a requested cell; null is allowed only "
-            "in columns the request declares nullable"
+            "in columns the request declares nullable and in a mean or quantile "
+            "of a column that defines no such summary"
         )
 
 
@@ -675,8 +742,12 @@ def _require_table_array(
     field: str,
     leading: tuple[int | None, ...],
     expect: _TableExpectations,
+    nullable: tuple[bool, ...],
 ) -> np.ndarray:
-    """Parse one answer array of shape ``leading + (row, column)``."""
+    """Parse one answer array of shape ``leading + (row, column)``.
+
+    ``nullable`` marks the columns whose requested cells may be ``null``.
+    """
     array = _require_float_array(
         value,
         field=field,
@@ -684,7 +755,7 @@ def _require_table_array(
         missing_allowed=(True,) * len(expect.requested_columns),
     )
     _check_table_cells(
-        array, field=field, requested=expect.requested_cells, nullable=expect.nullable
+        array, field=field, requested=expect.requested_cells, nullable=nullable
     )
     return array
 
@@ -763,9 +834,10 @@ class TableResponse:
                 f"expected {expect.model_version!r}, got {model_version!r}"
             )
         query_mode = payload.get("query_mode")
-        if query_mode != "forecast":
+        if query_mode != expect.query_mode:
             raise ValueError(
-                f"table response query_mode must be 'forecast'; got {query_mode!r}"
+                f"table response query_mode must be {expect.query_mode!r}; "
+                f"got {query_mode!r}"
             )
         return_mode = _require_member(
             payload.get("return_mode"),
@@ -782,7 +854,8 @@ class TableResponse:
         outputs = _require_mapping(payload.get("outputs"), field="outputs")
         _require_none(outputs.get("query_times"), field="outputs.query_times")
         rows = TableRows.from_payload(
-            _require_mapping(outputs.get("rows"), field="outputs.rows")
+            _require_mapping(outputs.get("rows"), field="outputs.rows"),
+            row_lists=expect.row_lists,
         )
         if rows != expect.rows:
             raise ValueError(
@@ -831,10 +904,20 @@ class TableResponse:
             "diagnostics": diagnostics,
             "errors": _structured_error_tuple(payload.get("errors")),
         }
+        summary_nullable = tuple(
+            nullable or undefined
+            for nullable, undefined in zip(
+                expect.nullable, expect.summary_undefined, strict=True
+            )
+        )
         if return_mode == "mean":
             return TableMeanResult(
                 mean=_require_table_array(
-                    outputs.get("mean"), field="outputs.mean", leading=(), expect=expect
+                    outputs.get("mean"),
+                    field="outputs.mean",
+                    leading=(),
+                    expect=expect,
+                    nullable=summary_nullable,
                 ),
                 **shared_fields,
             )
@@ -845,6 +928,7 @@ class TableResponse:
                     field="outputs.samples",
                     leading=(expect.n_samples,),
                     expect=expect,
+                    nullable=expect.nullable,
                 ),
                 **shared_fields,
             )
@@ -863,7 +947,7 @@ class TableResponse:
                     entry.values,
                     field=f"outputs.quantiles[{index}].values",
                     requested=expect.requested_cells,
-                    nullable=expect.nullable,
+                    nullable=summary_nullable,
                 )
             return TableQuantileResult(quantiles=quantiles, **shared_fields)
         if return_mode == CLASS_PROBABILITIES_RETURN_MODE:

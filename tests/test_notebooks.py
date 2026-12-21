@@ -120,14 +120,19 @@ def test_example_notebooks_start_with_bootstrap_cell() -> None:
     rather than cell 0.
     """
     repo_root = Path(__file__).resolve().parents[1]
-    notebook_paths = sorted((repo_root / "notebooks").glob("*.ipynb"))
+    notebook_paths = [
+        *sorted((repo_root / "notebooks").glob("*.ipynb")),
+        *sorted((repo_root / "notebooks" / "jf2").glob("*.ipynb")),
+    ]
     expected_bootstrap_source = (
         "from jointfm_client import bootstrap_notebook\n"
         "\n"
         "bootstrap_notebook(add_src_root=True)"
     )
 
-    assert [path.name for path in notebook_paths] == [
+    assert [
+        path.relative_to(repo_root / "notebooks").as_posix() for path in notebook_paths
+    ] == [
         "feature_importance.ipynb",
         "forecast_condition.ipynb",
         "forecast_csv.ipynb",
@@ -140,6 +145,15 @@ def test_example_notebooks_start_with_bootstrap_cell() -> None:
         "pandas_result_conversion.ipynb",
         "predict_json.ipynb",
         "service_health.ipynb",
+        "jf2/class_probabilities.ipynb",
+        "jf2/column_modalities.ipynb",
+        "jf2/column_representations.ipynb",
+        "jf2/column_roles.ipynb",
+        "jf2/history_completion.ipynb",
+        "jf2/known_future_values.ipynb",
+        "jf2/missing_history_cells.ipynb",
+        "jf2/nullable_columns.ipynb",
+        "jf2/tables.ipynb",
     ]
     for notebook_path in notebook_paths:
         payload = json.loads(notebook_path.read_text(encoding="utf-8"))
@@ -172,7 +186,7 @@ def test_service_notebooks_print_instance_ids() -> None:
     """
     repo_root = Path(__file__).resolve().parents[1]
     service_notebook_names = []
-    for notebook_path in sorted((repo_root / "notebooks").glob("*.ipynb")):
+    for notebook_path in sorted((repo_root / "notebooks").rglob("*.ipynb")):
         payload = json.loads(notebook_path.read_text(encoding="utf-8"))
         source_lines = [
             line
@@ -189,3 +203,4 @@ def test_service_notebooks_print_instance_ids() -> None:
 
     assert "pandas_result_conversion.ipynb" not in service_notebook_names
     assert "max_utilization.ipynb" in service_notebook_names
+    assert "tables.ipynb" in service_notebook_names

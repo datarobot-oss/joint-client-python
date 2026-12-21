@@ -1,0 +1,76 @@
+{
+  "checkpoint_version": "sdk-test",
+  "diagnostics": {
+    "history_rows": 6,
+    "horizon_count": 2,
+    "seed": 7
+  },
+  "errors": [],
+  "head": "mixed",
+  "image_version": "0.3.0",
+  "model_version": "jointfm-inference:0.3.0+ckpt.sdk-test",
+  "outputs": {
+    "log_prob": null,
+    "mean": null,
+    "probabilities": null,
+    "quantiles": null,
+    "query_times": null,
+    "requested_columns": [
+      "district",
+      "price"
+    ],
+    "rows": {
+      "history_rows": [],
+      "query_rows": [
+        0,
+        1
+      ]
+    },
+    "samples": [
+      [
+        [
+          1.0,
+          321.18234
+        ],
+        [
+          null,
+          412.39774
+        ]
+      ],
+      [
+        [
+          2.0,
+          307.72595
+        ],
+        [
+          null,
+          420.5249
+        ]
+      ],
+      [
+        [
+          1.0,
+          317.4039
+        ],
+        [
+          null,
+          370.91217
+        ]
+      ],
+      [
+        [
+          1.0,
+          308.0244
+        ],
+        [
+          null,
+          427.82315
+        ]
+      ]
+    ]
+  },
+  "plausibility": null,
+  "query_mode": "forecast",
+  "return_mode": "samples",
+  "schema_version": "v6"
+}

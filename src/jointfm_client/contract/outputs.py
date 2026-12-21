@@ -295,8 +295,14 @@ class ForecastOutputs:
         nullable_columns: frozenset[str] = frozenset(),
         class_mappings: Mapping[str, Mapping[Any, int]] | None = None,
         known_cells: np.ndarray | None = None,
+        summary_undefined_columns: frozenset[str] = frozenset(),
     ) -> Self:
         """Parse and validate the `outputs` block from one forecast response.
+
+        ``summary_undefined_columns`` names the columns whose ``mean`` or
+        ``quantiles`` the deployment may answer ``null``, because the column
+        defines no such summary (:func:`summary_undefined_columns`); there
+        ``null`` parses to NaN.
 
         ``known_cells`` is a boolean ``(query time, requested column)`` array,
         true at each cell whose known future value the request supplied in
@@ -342,6 +348,10 @@ class ForecastOutputs:
         )
         if known_cells is not None:
             missing_allowed = missing_allowed | known_cells
+        summary_missing_allowed = missing_allowed | np.asarray(
+            [name in summary_undefined_columns for name in requested_columns],
+            dtype=bool,
+        )
         mean: np.ndarray | None = None
         samples: np.ndarray | None = None
         quantiles: tuple[QuantileForecast, ...] | None = None
@@ -353,7 +363,7 @@ class ForecastOutputs:
                 payload.get("mean"),
                 field="outputs.mean",
                 expected_shape=(horizon_count, column_count),
-                missing_allowed=missing_allowed,
+                missing_allowed=summary_missing_allowed,
             )
         elif return_mode == "samples":
             samples = _require_float_array(
@@ -369,7 +379,7 @@ class ForecastOutputs:
                 expected_quantiles=expected_quantiles,
                 expected_horizon_count=horizon_count,
                 expected_column_count=column_count,
-                missing_allowed=missing_allowed,
+                missing_allowed=summary_missing_allowed,
             )
         elif return_mode == "log_prob":
             log_prob = LogProbScores.from_payload(
@@ -454,6 +464,40 @@ def _require_derived_score(value: float, *, expected: float, field: str) -> floa
 _NUMERIC_ARRAY_KINDS: Final = frozenset({"i", "u", "f"})
 
 
+# The return modes that answer a summary some columns do not define.
+_SUMMARY_RETURN_MODES: Final[tuple[str, ...]] = ("mean", "quantiles")
+
+
+def summary_undefined_columns(
+    columns: Sequence[Mapping[str, Any]], return_mode: str
+) -> frozenset[str]:
+    """Return the request columns whose ``return_mode`` summary may be ``null``.
+
+    ``columns`` are the request's column descriptors as sent on the wire. A
+    JointFM 2 deployment writes ``null`` in a ``mean`` or ``quantiles`` cell
+    whose column defines no such summary: a ``categorical`` column defines
+    neither, an ``ordinal`` column no mean, a ``nullable`` column whose
+    missing state the head draws neither, and a column with exactly one
+    bound has no mean on a head with polynomial tails, which the bound makes
+    infinite. Every other return mode returns no column.
+    """
+    if return_mode not in _SUMMARY_RETURN_MODES:
+        return frozenset()
+    undefined: set[str] = set()
+    for column in columns:
+        modality = column.get("modality")
+        one_bound = (column.get("lower_bound") is None) != (
+            column.get("upper_bound") is None
+        )
+        if (
+            modality == "categorical"
+            or column.get("nullable") is True
+            or (return_mode == "mean" and (modality == "ordinal" or one_bound))
+        ):
+            undefined.add(str(column.get("name")))
+    return frozenset(undefined)
+
+
 def _require_float_array(
     value: Any,
     *,
@@ -516,7 +560,8 @@ def _require_float_array(
         index = "".join(f"[{int(i)}]" for i in np.argwhere(refused)[0])
         raise ValueError(
             f"{field}{index} must be finite; null is allowed only in columns the "
-            "request declares nullable and at known future values"
+            "request declares nullable, at known future values, and in a mean "
+            "or quantile of a column that defines no such summary"
         )
     array.flags.writeable = False
     return array

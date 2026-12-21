@@ -137,7 +137,7 @@ def test_request_models_reject_direct_validation_edges() -> None:
     with pytest.raises(ValueError, match="query_mode"):
         ForecastRequestMetadata(
             model_version="jointfm-inference:0.3.0+ckpt.smoke-1",
-            query_mode=cast(Any, "complete"),
+            query_mode=cast(Any, "explain"),
         )
 
     with pytest.raises(ValueError, match="quantiles may be provided only"):

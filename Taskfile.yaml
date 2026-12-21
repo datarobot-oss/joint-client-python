@@ -49,19 +49,19 @@ tasks:
   setup:
     desc: Create or reuse the local Python environment and install repo tooling
     cmds:
+      # Seeded first, so a step that fails later still leaves a .env to fill in.
+      - cmd: |
+          if [ -f .env ]; then
+            echo "OK: .env already exists; leaving it untouched"
+          else
+            cp .env.sample .env && echo "OK: created .env from .env.sample; fill in its values"
+          fi
       - uv venv --allow-existing --python 3.13.3
       - uv sync --all-groups --extra notebooks
       - uv run python -m ipykernel install --user --name joint-client-python --display-name "Python (joint-client-python)"
       - uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
       - task: install:ripgrep
       - task: install:typos
-      - cmd: |
-          if [ -f .env ]; then
-            echo ".env already exists; leaving it untouched"
-          else
-            cp .env.sample .env
-            echo "Created .env from .env.sample"
-          fi
       - cmd: 'echo "Activate virtual environment with: . .venv/bin/activate"'
 
   lint:
@@ -170,6 +170,36 @@ tasks:
         echo "OK: captured tests/fixtures/jointfm_1 from {{.URL}}"
       else
         echo "FAIL: could not capture tests/fixtures/jointfm_1 from {{.URL}}"
+        exit 1
+      fi
+      task leak-guard
+
+  notebooks:run:
+    desc: "Run the notebooks headless against one deployment and report OK or FAIL per notebook; SELECTOR and VALUE override the deployment selector in .env for this run only (task notebooks:run SELECTOR=JOINTFM_DEPLOYMENT_ID VALUE=<id> NOTEBOOKS='notebooks/jf2/tables.ipynb'); every notebook when NOTEBOOKS is empty"
+    preconditions:
+      - sh: test -n "{{.SELECTOR}}" && test -n "{{.VALUE}}"
+        msg: "SELECTOR and VALUE are required, such as SELECTOR=JOINTFM_DEPLOYMENT_IDS VALUE=<id>,<id>"
+    cmd: |
+      if uv run python scripts/run_notebooks.py --selector "{{.SELECTOR}}" --value "{{.VALUE}}" {{.NOTEBOOKS}}; then
+        echo "OK: every notebook ran against {{.SELECTOR}}"
+      else
+        echo "FAIL: at least one notebook failed against {{.SELECTOR}}"
+        exit 1
+      fi
+
+  fixtures:capture:jointfm-2:
+    desc: "Rebuild the request fixtures of tests/fixtures/jointfm_2/capabilities with this SDK and capture their answers from a running JointFM 2 service, checked against its OpenAPI document DOCUMENT (task fixtures:capture:jointfm-2 URL=http://127.0.0.1:18080 DOCUMENT=<path to the jointfm-serving OpenAPI document>)"
+    vars:
+      URL: '{{.URL | default "http://127.0.0.1:8080"}}'
+    preconditions:
+      - sh: test -f "{{.DOCUMENT}}"
+        msg: "DOCUMENT must name the JointFM 2 service's OpenAPI document; got '{{.DOCUMENT}}'"
+    cmd: |
+      if uv run python tests/jointfm_2_capability_requests.py \
+        && uv run python scripts/capture_fixtures.py --service-url "{{.URL}}" --fixtures tests/fixtures/jointfm_2/capabilities --document "{{.DOCUMENT}}"; then
+        echo "OK: captured tests/fixtures/jointfm_2/capabilities from {{.URL}}"
+      else
+        echo "FAIL: could not capture tests/fixtures/jointfm_2/capabilities from {{.URL}}"
         exit 1
       fi
       task leak-guard

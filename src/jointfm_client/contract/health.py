@@ -41,6 +41,7 @@ from jointfm_client.contract.values import (
 )
 from jointfm_client.contract.vocabulary import (
     CLASS_PROBABILITIES_RETURN_MODE,
+    COMPLETE_QUERY_MODE,
     KNOWN_FUTURE_VALUE_GENERATION,
     SCHEMA_VERSION,
 )
@@ -470,4 +471,42 @@ def _require_advertised_list(
     if not parsed_values and not allow_empty:
         raise UnsupportedServiceContractError(
             f"JointFM health metadata field {field!r} advertises nothing"
+        )
+
+
+def require_completion_support(metadata: HealthMetadata) -> None:
+    """Refuse a completion the mounted deployment has not advertised.
+
+    Raises:
+        UnsupportedServiceContractError: when ``supported_query_modes`` lacks
+            ``COMPLETE_QUERY_MODE``, as on every JointFM 1 deployment and on a
+            JointFM 2 deployment whose model reads no ordered rows.
+    """
+    if COMPLETE_QUERY_MODE not in metadata.supported_query_modes:
+        raise UnsupportedServiceContractError(
+            f"The mounted {metadata.head!r} deployment does not complete "
+            f"histories (query_mode {COMPLETE_QUERY_MODE!r}); it advertises "
+            f"query modes {list(metadata.supported_query_modes)}"
+        )
+
+
+def require_missing_cell_support(metadata: HealthMetadata) -> None:
+    """Refuse missing history cells for a deployment that does not read them.
+
+    ``history_missing_cells`` marks history cells whose value exists but was
+    never recorded. A JointFM 2 deployment reads neither nor predicts them; a
+    JointFM 1 deployment refuses the field and every ``null`` in a history,
+    so the SDK refuses such a request before the round trip. No health field
+    advertises the capability, so the gate reads ``generation``.
+
+    Raises:
+        UnsupportedServiceContractError: when ``generation`` is not
+            ``KNOWN_FUTURE_VALUE_GENERATION``.
+    """
+    if metadata.generation != KNOWN_FUTURE_VALUE_GENERATION:
+        raise UnsupportedServiceContractError(
+            f"The mounted {metadata.generation!r} deployment reads no missing "
+            "history cells; only a "
+            f"{KNOWN_FUTURE_VALUE_GENERATION!r} deployment does, so send a "
+            "history without gaps"
         )

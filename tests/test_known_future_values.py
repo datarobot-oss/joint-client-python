@@ -100,7 +100,7 @@ class _RecordingTransport:
         raise AssertionError("the request reached the deployment")
 
 
-def _client(transport: _RecordingTransport) -> JointFMClient:
+def _client(transport: Any) -> JointFMClient:
     return JointFMClient(
         health_url="http://127.0.0.1:8080/healthz",
         predict_url="http://127.0.0.1:8080/predict",
@@ -254,3 +254,183 @@ def test_null_at_a_known_cell_parses_to_nan_and_nowhere_else() -> None:
             return_mode="mean",
             known_cells=known_cells,
         )
+
+
+class _AnsweringTransport:
+    """Fake JSON transport serving one health payload and answering every forecast."""
+
+    def __init__(
+        self,
+        health_payload: Mapping[str, Any],
+        outputs: Callable[[Mapping[str, Any]], dict[str, Any]],
+    ) -> None:
+        self.health_payload = health_payload
+        self.outputs = outputs
+        self.payloads: list[dict[str, Any]] = []
+
+    def get_json(self, url: str) -> Mapping[str, Any]:
+        return self.health_payload
+
+    def post_json(self, url: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        if payload.get("request_type") == "health":
+            return self.health_payload
+        self.payloads.append(dict(payload))
+        health = self.health_payload
+        outputs = {
+            "query_times": list(payload["query_times"]),
+            "requested_columns": [column["name"] for column in payload["columns"]],
+            "mean": None,
+            "samples": None,
+            "quantiles": None,
+            "log_prob": None,
+            "rows": None,
+            **self.outputs(payload),
+        }
+        return {
+            "schema_version": health["schema_version"],
+            "image_version": health["image_version"],
+            "model_version": health["model_version"],
+            "checkpoint_version": health["checkpoint_version"],
+            "head": health["head"],
+            "query_mode": "forecast",
+            "return_mode": payload["return_mode"],
+            "outputs": outputs,
+            "plausibility": None,
+            "diagnostics": {
+                "history_rows": len(payload["history_rows"]),
+                "horizon_count": len(payload["query_times"]),
+                "seed": payload["seed"],
+            },
+            "errors": [],
+        }
+
+
+_KNOWN_CELLS = np.array([[True, False, False], [True, True, False]])
+
+
+def _answered(value: float) -> list[list[float | None]]:
+    """One answer grid holding ``value`` in every cell but the known ones, which hold null."""
+    return [[None if known else value for known in row] for row in _KNOWN_CELLS]
+
+
+def test_split_sample_batches_merge_with_nan_at_the_known_cells(
+    json_fixture_loader: Callable[[str], dict[str, Any]],
+) -> None:
+    """Above the deployment's sample cap every batch carries the known values, and the merged draws hold NaN there alone."""
+    health = json_fixture_loader("jointfm_2/ordered_health_metadata")
+    cap = health["max_sample_count"]
+    sample_count = 2 * cap + 1
+
+    def samples(payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "samples": [
+                _answered(float(payload["seed"])) for _ in range(payload["n_samples"])
+            ]
+        }
+
+    transport = _AnsweringTransport(health, samples)
+
+    result = _client(transport).forecast_samples(
+        list(_HISTORY_ROWS),
+        query_times=(2, 3),
+        columns=_schema().columns,
+        query_rows=_KNOWN_ROWS,
+        n_samples=sample_count,
+        seed=7,
+    )
+
+    batch_sizes = [payload["n_samples"] for payload in transport.payloads]
+    assert sum(batch_sizes) == sample_count and max(batch_sizes) <= cap
+    assert len(batch_sizes) == 3
+    assert all(
+        payload["query_rows"] == [dict(row) for row in _KNOWN_ROWS]
+        for payload in transport.payloads
+    )
+    draws = result.outputs.samples
+    assert draws is not None and draws.shape == (sample_count, 2, 3)
+    np.testing.assert_array_equal(
+        np.isnan(draws), np.broadcast_to(_KNOWN_CELLS, draws.shape)
+    )
+    # Each batch answers its own seed, so the merged draws keep the batch order.
+    np.testing.assert_array_equal(
+        draws[:, 0, 2], np.repeat([7.0, 8.0, 9.0], batch_sizes)
+    )
+
+
+def test_quantiles_send_the_known_values_and_read_null_at_their_cells(
+    json_fixture_loader: Callable[[str], dict[str, Any]],
+) -> None:
+    """Every quantile surface holds NaN at the known cells and its values elsewhere."""
+    levels = (0.1, 0.9)
+
+    def quantiles(payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "quantiles": [
+                {"quantile": level, "values": _answered(level)}
+                for level in payload["quantiles"]
+            ]
+        }
+
+    transport = _AnsweringTransport(
+        json_fixture_loader("jointfm_2/ordered_health_metadata"), quantiles
+    )
+
+    result = _client(transport).forecast_quantiles(
+        list(_HISTORY_ROWS),
+        query_times=(2, 3),
+        columns=_schema().columns,
+        query_rows=_KNOWN_ROWS,
+        quantiles=levels,
+        seed=7,
+    )
+
+    (payload,) = transport.payloads
+    assert payload["query_rows"] == [dict(row) for row in _KNOWN_ROWS]
+    assert result.outputs.quantiles is not None
+    for level, entry in zip(levels, result.outputs.quantiles, strict=True):
+        assert entry.quantile == level
+        np.testing.assert_array_equal(np.isnan(entry.values), _KNOWN_CELLS)
+        assert set(entry.values[~_KNOWN_CELLS].tolist()) == {level}
+
+
+def test_probabilities_send_the_known_values_and_read_null_at_a_known_class_cell(
+    json_fixture_loader: Callable[[str], dict[str, Any]],
+) -> None:
+    """A class cell whose value the caller knows lists no classes, as a cell of a numeric column does."""
+    columns = (
+        ColumnSpec(name="promotion", modality="binary", role="known_dynamic"),
+        ColumnSpec(name="sales", modality="numeric", role="target"),
+        ColumnSpec(name="channel", modality="binary", role="target"),
+    )
+    history = [
+        {"promotion": 0.0, "sales": 41.0, "channel": 1.0},
+        {"promotion": 1.0, "sales": 58.0, "channel": 0.0},
+    ]
+    known_rows = (
+        {"promotion": 1.0, "sales": None, "channel": None},
+        {"promotion": None, "sales": None, "channel": None},
+    )
+
+    def probabilities(payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "probabilities": [
+                [None, None, [0.25, 0.75]],
+                [[0.5, 0.5], None, [0.4, 0.6]],
+            ]
+        }
+
+    transport = _AnsweringTransport(
+        json_fixture_loader("jointfm_2/class_health_metadata"), probabilities
+    )
+
+    result = _client(transport).forecast_probabilities(
+        history, query_times=(2, 3), columns=columns, query_rows=known_rows, seed=7
+    )
+
+    (payload,) = transport.payloads
+    assert payload["query_rows"] == [dict(row) for row in known_rows]
+    values = result.probabilities.values
+    assert bool(np.isnan(values[0, 0]).all())
+    np.testing.assert_allclose(values[1, 0], [0.5, 0.5])
+    np.testing.assert_allclose(values[:, 2], [[0.25, 0.75], [0.4, 0.6]])
+    assert bool(np.isnan(values[:, 1]).all())

@@ -134,7 +134,7 @@ def test_service_route_contract() -> None:
 
 def test_mode_and_error_contract() -> None:
     """Mode and error contract."""
-    assert SUPPORTED_QUERY_MODES == ("forecast", "condition")
+    assert SUPPORTED_QUERY_MODES == ("forecast", "condition", "complete")
     assert SUPPORTED_CONDITION_KINDS == ("equality", "interval")
     assert SUPPORTED_RETURN_MODES == (
         "mean",

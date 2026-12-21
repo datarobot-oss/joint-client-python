@@ -138,6 +138,7 @@ A forecast request combines three choices: a **query mode** (what the forecast i
 | `forecast` | The joint distribution of the declared columns at each query time, given the history. | Any forecast helper without `condition`. | Yes |
 | `condition`, kind `equality` | The same distribution, given that a column takes a stated value at the query times the condition covers. | `condition=EqualityCondition(...)` on any forecast helper. | Yes |
 | `condition`, kind `interval` | The same distribution, given that a column lies in a stated range at the query times the condition covers. | `condition=IntervalCondition(...)` on any forecast helper. | Yes |
+| `complete` | Cells inside the history, given every other cell on both sides of them. | `complete_history(history, requested_cells={column: [rows]})` | No |
 
 One request may carry several conditions of both kinds; [Conditional Queries](#conditional-queries) has the rules.
 
@@ -352,11 +353,15 @@ The notebooks run from a clone of this repository. Run `task setup` there first 
 
 The bootstrap helper resolves the nearest src-layout Python project root, switches the working directory there, and prepends that project's local `src` tree during development. The examples cover hosted health checks, a maximum-utilization check, low-level JSON prediction, mean forecasts, sample forecasts, quantile forecasts, scoring held-out observations with log probability, permutation feature importance on a synthetic history with a known driver, read against a placebo column and checked at a second seed, conditional forecasts (one conditional read as a mean, as draws, as quantiles inside a bounded band, and as the log density of observed values, plus the ranking of candidate conditions), a weekday-only history forecast on a skipped grid, pandas/NumPy result conversion, and CSV forecast workflows. They use `.env.sample` placeholders and checked-in fixture payloads; no real tokens or deployment IDs are stored in notebooks.
 
+Each notebook demonstrates one capability. Those in `notebooks/` run on JointFM 1 and JointFM 2 deployments alike; `notebooks/jf2/` holds one notebook per capability only JointFM 2 has: column modalities, column roles, nullable columns, missing history cells, known future values, class probabilities, tables, history completion, and column representations. The README in each folder lists them, explains how to switch deployments in `.env`, and how `task notebooks:run` runs a folder headless against one deployment.
+
 The current forecast request contract is:
 
 - `schema_version`: exactly `"v6"`, configured as `JOINTFM_SCHEMA_VERSION` for `from_env()` clients
 - `model_version`: exact model version advertised by `/healthz` or otherwise selected by the caller. Optional for `from_env()` clients: when `JOINTFM_MODEL_VERSION` is unset the SDK reads it from `/healthz` on first use; when set it acts as a drift-detection pin
-- `query_mode`: `"forecast"` for the unconditional forecast, or `"condition"` for the forecast given conditions on some columns; the high-level helpers set it from whether a `condition` was passed
+- `query_mode`: `"forecast"` for the unconditional forecast, or `"condition"` for the forecast given conditions on some columns; the high-level helpers set it from whether a `condition` was passed. `complete_history(...)` sends `"complete"` in a request of its own, without `query_times`
+- `history_missing_cells`: on a JointFM 2 deployment, `{column: [row indices]}` of history cells whose value exists but was not recorded; each holds `None`, and the model neither reads nor predicts it. A `DataFrame` gap (NaN) is sent this way unless its column is listed in `nullable_columns`, where the gap is the column's observed missing state. JointFM 1 deployments read no missing cells, so the client refuses a gap before sending to one
+- `representations`: an optional hint `{column: form}` naming the form a numeric column is sent in: `level`, `log_level`, `simple_return`, `log_return`, or `difference`. It travels as the column's `traits.representation`, reaches only a deployment whose health lists the `representation` trait, and the answer comes back in the same form
 - `return_mode`: one of `"mean"`, `"samples"`, `"quantiles"`, `"log_prob"`, or `"probabilities"`
 - `time_index_mode`: one of `"ordinal"`, `"continuous_float"`, or `"absolute_datetime"`
 - `time_column`: required for `"absolute_datetime"`, and used for ordered ordinal or continuous histories when supplied

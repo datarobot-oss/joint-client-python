@@ -31,7 +31,10 @@ import pytest
 
 from jointfm_client import (
     COMPLETE_QUERY_MODE,
+    ColumnSpec,
+    DataFrameSchema,
     EqualityCondition,
+    ForecastRequest,
     ForecastRequestMetadata,
     HealthMetadata,
     UnsupportedServiceContractError,
@@ -77,9 +80,17 @@ def test_a_query_mode_the_client_does_not_know_passes_and_the_call_gate_refuses(
         require_condition_support(parsed, EqualityCondition(column="driver", value=1.0))
 
 
-def test_the_client_never_sends_a_completion() -> None:
-    """Reading the advertisement does not make ``complete`` a mode the client sends."""
-    with pytest.raises(ValueError, match="query_mode"):
-        ForecastRequestMetadata(
-            model_version="any", query_mode=cast(QueryMode, COMPLETE_QUERY_MODE)
+def test_a_forecast_request_never_carries_a_completion() -> None:
+    """``complete`` has a request type of its own, which adds no query rows."""
+    with pytest.raises(ValueError, match="CompletionRequest"):
+        ForecastRequest(
+            metadata=ForecastRequestMetadata(
+                model_version="any", query_mode=cast(QueryMode, COMPLETE_QUERY_MODE)
+            ),
+            schema=DataFrameSchema(
+                columns=[ColumnSpec(name="x", modality="numeric")],
+                time_index_mode="ordinal",
+            ),
+            history_rows=[{"x": 1.0}],
+            query_times=[1],
         )
