@@ -21,10 +21,14 @@ updates:
       # Must be at least the uv exclude-newer window in pyproject.toml, or
       # Dependabot targets releases that uv refuses to lock.
       cooldown:
-          default-days: 14
+          default-days: 7
       # Bundle every version bump for this ecosystem into one PR.
       groups:
           uv:
+              patterns:
+                  - "*"
+          uv-security:
+              applies-to: security-updates
               patterns:
                   - "*"
       open-pull-requests-limit: 5

@@ -24,7 +24,7 @@ import json
 import math
 from typing import Any, Final, Protocol
 
-import orjson
+import meteorjson
 import requests
 from tenacity import RetryCallState, Retrying, stop_after_attempt
 from tenacity.wait import wait_base, wait_random_exponential
@@ -382,7 +382,7 @@ def _decode_json_object(
     response_body_excerpt_characters: int,
     datarobot_request_id_headers: Sequence[str],
 ) -> Mapping[str, Any]:
-    """Decode one successful response body into a JSON object with orjson.
+    """Decode one successful response body into a JSON object with meteorjson.
 
     The body is parsed straight from its bytes. The text excerpt that errors
     carry is built only when an error is raised: a large sample response would
@@ -398,8 +398,8 @@ def _decode_json_object(
         )
 
     try:
-        response_payload = orjson.loads(body)
-    except orjson.JSONDecodeError as error:
+        response_payload = meteorjson.loads(body)
+    except meteorjson.JSONDecodeError as error:
         raise _decode_error(
             "JointFM service returned a non-JSON response body",
             response,
@@ -445,8 +445,8 @@ def _best_effort_decode_json_object(response: requests.Response) -> Mapping[str,
     to be a JSON object.
     """
     try:
-        payload = orjson.loads(response.content)
-    except orjson.JSONDecodeError:
+        payload = meteorjson.loads(response.content)
+    except meteorjson.JSONDecodeError:
         return {}
     if not isinstance(payload, Mapping):
         return {}

@@ -74,6 +74,20 @@ You must run `task pre-commit` and fix every reported issue before reporting a
 change as done. After it succeeds, review the resulting diff and explain why
 each hunk is necessary in the pull request.
 
+### Python dependency updates
+
+Run `task deps:security -- --dry-run` from the repository root to preview
+targeted security upgrades. Run `task deps:security` to update the locks and
+check them again. This needs a recent uv with `uv audit` and network access.
+It reports advisories without a published fix and fails if a new or fixable
+advisory remains. Review the diff even on failure, since uv may have updated
+a lock before the final audit.
+
+For a routine update, run `uv lock -P PACKAGE` in the directory that owns the
+lock. Both commands honor the project constraints and leave installed packages
+alone. When ready, run `uv sync --locked` in that directory for the default
+environment and run the relevant tests.
+
 ### Leak guard
 
 This repository is public, so `scripts/leak_guard.py` fails on material that must stay private: proprietary file headers, DataRobot object IDs, internal hosts and private addresses, links to non-public repositories, planning labels, and credential shapes. It runs as a pre-commit hook over the working tree, as a `commit-msg` hook over each message, and in CI over every commit a pull request or push adds. Commits published before the guard existed cannot be cleaned, so CI does not scan the full history.

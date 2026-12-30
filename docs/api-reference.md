@@ -74,7 +74,7 @@ This reference covers the supported public Python surface exported by `jointfm_c
 | Name | Purpose |
 | --- | --- |
 | `JSONTransport` | Protocol for test transports or alternate JSON transports. It requires `get_json(url)` and `post_json(url, payload)`. |
-| `JointFMHTTPTransport` | `requests.Session` backed JSON transport with configured headers, user agent, timeouts, retries, response decoding, request-id capture, and typed SDK exceptions. Response bodies are parsed from their bytes with orjson, which rejects the non-standard `NaN` and `Infinity` tokens. The text excerpt an error carries is built only when the error is raised, so a large successful response is never decoded to text. Request bodies stay encoded by `requests` with `allow_nan=False`, so a non-finite value in a request fails instead of being sent. |
+| `JointFMHTTPTransport` | `requests.Session` backed JSON transport with configured headers, user agent, timeouts, retries, response decoding, request-id capture, and typed SDK exceptions. Response bodies are parsed from their bytes with meteorjson, which rejects the non-standard `NaN` and `Infinity` tokens. The text excerpt an error carries is built only when the error is raised, so a large successful response is never decoded to text. Request bodies stay encoded by `requests` with `allow_nan=False`, so a non-finite value in a request fails instead of being sent. |
 | `JointFMTimeoutConfig` | Runtime connect and read timeout settings consumed by `requests`. |
 | `JointFMRetryConfig` | Runtime retry policy converted to the `urllib3` retry object used by `requests` adapters. |
 

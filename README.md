@@ -32,7 +32,7 @@
 
 `jointfm-client` is the Python client for JointFM, DataRobot's forecasting foundation model. Given a running JointFM service, it builds and validates forecast requests, checks that the service speaks the same contract, and returns forecasts as NumPy arrays or pandas frames. It also installs a `jointfm-client` command for health checks and CSV forecasts.
 
-> **Status: beta.** While the version is `0.x`, a breaking change to the API ships as a minor version bump, so pin a single minor series (`jointfm-client~=0.N.0`) if you need stability.
+> **Beta releases.** While the version is `0.x`, minor releases can include breaking API changes. Declare the minimum version your project needs, record the tested version in your lockfile, and review the [changelog](CHANGELOG.md) before upgrading.
 
 ## Before You Start: A JointFM Service
 
@@ -96,30 +96,32 @@ This minimal example uses row dictionaries plus explicit column metadata, so it 
 
 ```python
 from jointfm_client import (
-	ColumnSpec,
-	DataFrameSchema,
-	JointFMClient,
-	build_ordinal_query_times,
+    ColumnSpec,
+    DataFrameSchema,
+    JointFMClient,
+    build_ordinal_query_times,
 )
 
 history_rows = [
-	{"t": 0, "sales": 10.0},
-	{"t": 1, "sales": 12.0},
-	{"t": 2, "sales": 13.5},
-	{"t": 3, "sales": 15.0},
+    {"t": 0, "sales": 10.0},
+    {"t": 1, "sales": 12.0},
+    {"t": 2, "sales": 13.5},
+    {"t": 3, "sales": 15.0},
 ]
 schema = DataFrameSchema(
-	columns=(ColumnSpec(name="sales", modality="numeric", role="target"),),
-	time_index_mode="ordinal",
-	time_column="t",
+    columns=(ColumnSpec(name="sales", modality="numeric", role="target"),),
+    time_index_mode="ordinal",
+    time_column="t",
 )
 
 client = JointFMClient.from_env()
 result = client.forecast_mean(
-	history_rows,
-	schema=schema,
-	query_times=build_ordinal_query_times([row["t"] for row in history_rows], periods=3),
-	requested_columns=("sales",),
+    history_rows,
+    schema=schema,
+    query_times=build_ordinal_query_times(
+        [row["t"] for row in history_rows], periods=3
+    ),
+    requested_columns=("sales",),
 )
 
 print(result.to_pandas_tidy())
@@ -211,8 +213,8 @@ from urllib.parse import urljoin
 
 service_base_url = DATAROBOT_ENDPOINT.rstrip("/") + "/"
 predict_url = urljoin(
-		service_base_url,
-		f"deployments/{deployment_id}/predictionsUnstructured",
+    service_base_url,
+    f"deployments/{deployment_id}/predictionsUnstructured",
 )
 ```
 
@@ -293,9 +295,9 @@ Hosted prediction calls use the same authorization scheme as the notebook helper
 
 ```python
 {
-	"Authorization": f"Bearer {DATAROBOT_API_TOKEN}",
-	"Accept": "*/*",
-	"Content-Type": "application/json;charset=UTF-8",
+    "Authorization": f"Bearer {DATAROBOT_API_TOKEN}",
+    "Accept": "*/*",
+    "Content-Type": "application/json;charset=UTF-8",
 }
 ```
 
@@ -382,15 +384,15 @@ A table has no time axis. `predict_table(...)` sends its context rows as `histor
 
 ```python
 result = client.predict_table(
-	listings,  # context rows, one price missing
-	query_rows=new_listings,  # their prices missing, one room count missing
-	requested_cells={
-		"history_rows": {"price": [1]},
-		"query_rows": {"price": [0, 1], "rooms": [1]},
-	},
-	target_columns=["price"],
-	return_mode="quantiles",
-	quantiles=(0.1, 0.5, 0.9),
+    listings,  # context rows, one price missing
+    query_rows=new_listings,  # their prices missing, one room count missing
+    requested_cells={
+        "history_rows": {"price": [1]},
+        "query_rows": {"price": [0, 1], "rooms": [1]},
+    },
+    target_columns=["price"],
+    return_mode="quantiles",
+    quantiles=(0.1, 0.5, 0.9),
 )
 print(result.to_pandas_tidy())  # one row per quantile and requested cell
 ```
@@ -410,16 +412,19 @@ The response answers every entry of `query_times`. A position no condition cover
 from jointfm_client import EqualityCondition, IntervalCondition
 
 result = client.forecast_mean(
-	history,
-	query_times=query_times,
-	requested_columns=["portfolio_nav", "realized_volatility"],
-	columns=plan.columns,
-	condition=[
-		EqualityCondition(column="equity_index_level", value=4780.0),
-		IntervalCondition(
-			column="treasury_10y_yield", lower=0.041, upper=0.045, query_time_indices=[0]
-		),
-	],
+    history,
+    query_times=query_times,
+    requested_columns=["portfolio_nav", "realized_volatility"],
+    columns=plan.columns,
+    condition=[
+        EqualityCondition(column="equity_index_level", value=4780.0),
+        IntervalCondition(
+            column="treasury_10y_yield",
+            lower=0.041,
+            upper=0.045,
+            query_time_indices=[0],
+        ),
+    ],
 )
 print(result.plausibility)
 ```
