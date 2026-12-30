@@ -190,7 +190,7 @@ print(health.supported_time_index_modes, health.time_index_encoding)
 - Distribution package: `jointfm-client`
 - Import namespace: `jointfm_client`
 - Supported Python: `>=3.11`
-- Current SDK package version: `0.20.1`
+- Current SDK package version: `0.20.2`
 - Current JointFM service schema: `schema_version="v6"`
 
 Services with the same schema version can accept different requests. Use
